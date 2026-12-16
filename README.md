@@ -13,6 +13,17 @@ test -e .env || cp .env.example .env
 
 Add your [Telegram API credentials](https://my.telegram.org/apps) to `.env`, then run `pnpm login:telegram` (or `pnpm login:telegram:qr`). Save the resulting session as `TELEGRAM_SESSION`. Use a separate session for each machine or service.
 
+### CLI connection mode
+
+`TELLATIO_TELEGRAM_USE_WSS=1` (default) selects Telegram's production WebSocket
+endpoints over TLS on port 443, including DC migrations and media connections.
+An environment that requires an HTTP forward proxy also needs a reviewed proxy
+adapter; this setting alone does not add one.
+`TELLATIO_TELEGRAM_USE_WSS=0` preserves the direct TCP path. Configure this in the
+machine's scoped launcher; do not patch dependencies or disable TLS validation.
+The web path requires an existing valid session and accepts only Telegram DCs
+1–5. It does not log in, persist session changes, or accept custom endpoints.
+
 ## Usage
 
 ```bash
@@ -29,6 +40,7 @@ Use a username, phone number, or numeric ID for `<chat>`. Use `--format json` fo
 ```bash
 pnpm tellatio folders list
 pnpm tellatio folders info "Work"
+pnpm tellatio folders metadata "Work"  # read-only batched metadata
 pnpm tellatio folders create "Work" --chats "@alice,@bob" --dry-run
 pnpm tellatio folders add "Work" "@carol" --dry-run
 pnpm tellatio folders remove "Work" "@bob" --dry-run

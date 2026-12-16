@@ -16,6 +16,7 @@ import {
 import { evaluateWriteGuard, sanitizeUntrusted, sanitizeUntrustedValue } from "../shared/guard";
 import { readSecret } from "../shared/secret";
 import { serialCommands } from "./serial";
+import { createCLIClient } from "./transport";
 
 process.on("unhandledRejection", (reason) => {
   if (reason instanceof Error && reason.message === "TIMEOUT") return;
@@ -411,7 +412,7 @@ async function connect(): Promise<void> {
   const apiHash = requireEnv("TELEGRAM_API_HASH");
   const session = new StringSession(requireEnv("TELEGRAM_SESSION"));
 
-  client = new TelegramClient(session, apiId, apiHash, {
+  client = createCLIClient(session, apiId, apiHash, {
     connectionRetries: 5,
     reconnectRetries: telegramReconnectRetries(),
     autoReconnect: false,

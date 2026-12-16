@@ -1,4 +1,4 @@
-import { Api } from "telegram";
+import { Api, utils } from "telegram";
 import { CustomFile } from "telegram/client/uploads";
 import { matchBannedIdentifier } from "../shared/bans";
 import { sanitizeUntrusted, UNTRUSTED_ADVISORY } from "../shared/guard";
@@ -70,8 +70,9 @@ function serializeMessage(m: Api.Message): Record<string, unknown> {
   return {
     untrusted: true,
     id: m.id,
+    action: m.action?.className,
     date: m.date,
-    dateISO: new Date(m.date * 1000).toISOString(),
+    dateISO: messageDateISO(m.date),
     senderId: m.senderId?.toString(),
     senderUsername,
     senderName: sanitizeUntrusted(senderName),
@@ -86,6 +87,13 @@ function serializeMessage(m: Api.Message): Record<string, unknown> {
     editDate: m.editDate,
     grouped: m.groupedId?.toString(),
   };
+}
+
+// Invalid/service-message dates remain explicit unknowns, never crash a page.
+function messageDateISO(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  const d = new Date(value * 1000);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
 }
 
 // ─── Commands ───────────────────────────────────────────────────
@@ -106,33 +114,94 @@ async function cmdChatsList(flags: Record<string, string>): Promise<void> {
   const banList = loadCliBanList();
   const dialogs = filterBannedDialogs(await client.getDialogs({ limit }), banList);
   const results = dialogs
-    .filter((d) => (sinceTs ? (d.message?.date ?? 0) >= sinceTs : true))
-    .map((d) => {
-      const lastMessage = d.message
-        ? {
-            id: d.message.id,
-            date: d.message.date,
-            dateISO: new Date(d.message.date * 1000).toISOString(),
-            ...(!omitLastMessageText ? { text: sanitizeUntrusted(d.message.text || d.message.message || "") } : {}),
-            out: d.message.out,
-            senderId: d.message.senderId?.toString(),
-            senderUsername: d.message.sender instanceof Api.User ? d.message.sender.username : undefined,
-          }
-        : null;
-
-      return {
-        id: dialogCanonicalId(d) || "",
-        canonicalId: entityIdString(d.entity) || dialogCanonicalId(d) || "",
-        dialogId: d.id?.toString(),
-        name: sanitizeUntrusted(d.name || d.title),
-        isGroup: d.isGroup,
-        isChannel: d.isChannel,
-        isUser: d.isUser,
-        unreadCount: d.unreadCount,
-        lastMessage,
-      };
-    });
+    .filter((d) => (sinceTs ? (!messageDateISO(d.message?.date) || (d.message?.date ?? 0) >= sinceTs) : true))
+    .map((d) => serializeDialogMetadata(d, omitLastMessageText));
   out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, chats: results });
+}
+
+function serializeDialogMetadata(d: {
+  id?: unknown; entity?: unknown; name?: string; title?: string;
+  isGroup?: boolean; isChannel?: boolean; isUser?: boolean; unreadCount?: number;
+  message?: any;
+}, omitLastMessageText: boolean): Record<string, unknown> {
+  const m = d.message;
+  return {
+    id: dialogCanonicalId(d) || "",
+    canonicalId: entityIdString(d.entity) || dialogCanonicalId(d) || "",
+    dialogId: d.id?.toString(), name: sanitizeUntrusted(d.name || d.title),
+    isGroup: d.isGroup, isChannel: d.isChannel, isUser: d.isUser,
+    unreadCount: d.unreadCount,
+    lastMessage: m ? {
+      id: m.id, date: m.date, dateISO: messageDateISO(m.date),
+      ...(!omitLastMessageText ? { text: sanitizeUntrusted(m.text || m.message || "") } : {}),
+      out: m.out, senderId: m.senderId?.toString(),
+      senderUsername: m.sender instanceof Api.User ? m.sender.username : undefined,
+    } : null,
+  };
+}
+
+// One connection and batched GetPeerDialogs for exact folder peers, including
+// archived/old peers outside getDialogs' recent page. Never infer absent as old.
+async function cmdFoldersMetadata(positional: string[]): Promise<void> {
+  const names = (positional[0] || "").split(",").map((n) => n.trim()).filter(Boolean);
+  if (!names.length || names.length > 20) die("Usage: tellatio folders metadata <name[,name...]> (1..20 folders)");
+  const filters = await loadDialogFilters();
+  const banList = loadCliBanList();
+  const peers = new Map<string, Api.TypeInputPeer>();
+  for (const name of names) {
+    const folder = selectDialogFolder(filters, name);
+    assertNotBanFolderName(dialogFolderTitle(folder), "list");
+    for (const peer of [...folder.includePeers, ...folder.pinnedPeers]) {
+      const key = inputPeerKey(peer);
+      if (!/^(user|chat|channel):[0-9]+$/.test(key)) die("Unsupported folder peer; metadata incomplete");
+      peers.set(key, peer);
+    }
+  }
+  const chats: Record<string, unknown>[] = [];
+  const missing: string[] = [];
+  for (const key of peers.keys()) {
+    if (matchBannedIdentifier(banList, key.slice(key.indexOf(":") + 1))) {
+      peers.delete(key);
+      missing.push(key); // Excluded is not evidence of complete folder coverage.
+    }
+  }
+  const entries = [...peers.entries()];
+  for (let i = 0; i < entries.length; i += 100) {
+    const batch = entries.slice(i, i + 100);
+    const result = await client.invoke(new Api.messages.GetPeerDialogs({
+      peers: batch.map(([, peer]) => new Api.InputDialogPeer({ peer })),
+    }));
+    const entities = new Map([...result.users, ...result.chats].map((e) => [utils.getPeerId(e), e]));
+    const messages = new Map(result.messages.flatMap((m) => {
+      if (!m.peerId || (!(m instanceof Api.Message) && !(m instanceof Api.MessageService))) return [];
+      try { m._finishInit(client, entities as any, undefined); }
+      catch { return []; } // Missing message is reported below; never guess sender state.
+      return [[`${utils.getPeerId(m.peerId)}:${m.id}`, m] as const];
+    }));
+    const dialogs = new Map(result.dialogs.filter((d): d is Api.Dialog => d instanceof Api.Dialog)
+      .map((d) => [utils.getPeerId(d.peer), d]));
+    for (const [key, peer] of batch) {
+      const marked = utils.getPeerId(peer);
+      const dialog = dialogs.get(marked), entity = entities.get(marked);
+      if (!dialog || !entity) { missing.push(key); continue; }
+      if (!(entity instanceof Api.User || entity instanceof Api.Chat || entity instanceof Api.Channel)) { missing.push(key); continue; }
+      if (matchBannedEntity(banList, entity)) { missing.push(key); continue; }
+      const m = messages.get(`${marked}:${dialog.topMessage}`);
+      if (!m || !(m instanceof Api.Message || m instanceof Api.MessageService)) { missing.push(key); continue; }
+      const chat = serializeChat(entity);
+      const row = serializeDialogMetadata({
+        id: marked, entity, name: String(chat.title || [chat.firstName, chat.lastName].filter(Boolean).join(" ") || chat.username || key),
+        isUser: entity instanceof Api.User, isGroup: entity instanceof Api.Chat || (entity instanceof Api.Channel && !!entity.megagroup),
+        isChannel: entity instanceof Api.Channel, unreadCount: dialog.unreadCount, message: m,
+      }, true);
+      // The newest Telegram message itself proves this is a real message, not a
+      // service event. No text/media content leaves this command.
+      const real = m instanceof Api.Message && (Boolean(m.message?.trim()) || Boolean(m.media && !(m.media instanceof Api.MessageMediaEmpty)));
+      (row.lastMessage as Record<string, unknown>).verifiedReal = real;
+      chats.push(row);
+    }
+  }
+  out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, chats, missing });
 }
 
 async function cmdChatsSearch(positional: string[], flags: Record<string, string>): Promise<void> {
@@ -229,7 +298,7 @@ async function cmdChatsUnread(flags: Record<string, string>): Promise<void> {
       lastMessage: d.message ? {
         id: d.message.id,
         date: d.message.date,
-        dateISO: new Date(d.message.date * 1000).toISOString(),
+        dateISO: messageDateISO(d.message.date),
         ...(!omitLastMessageText ? { text: sanitizeUntrusted(d.message.text || d.message.message || "") } : {}),
         out: d.message.out,
         senderId: d.message.senderId?.toString(),
@@ -276,7 +345,7 @@ async function cmdChatsActivity(positional: string[], flags: Record<string, stri
           messageCount: recent.length,
           lastMessage: {
             date: last.date,
-            dateISO: new Date(last.date * 1000).toISOString(),
+            dateISO: messageDateISO(last.date),
             text: (last.text || last.message || "").slice(0, 200),
             out: last.out,
             senderId: last.senderId?.toString(),
@@ -1539,7 +1608,7 @@ async function cmdDraftClear(positional: string[]): Promise<void> {
 
 
 export {
-cmdBansAdd,cmdBansCheck,cmdBansList,cmdBansRemove,cmdChatsActivity,cmdChatsFolder,cmdChatsInfo,cmdChatsList,cmdChatsResolve,cmdChatsSearch,cmdChatsStatus,cmdChatsUnread,cmdContactsAdd,cmdContactsBlock,cmdContactsDelete,cmdContactsList,cmdContactsUnblock,cmdDraftClear,cmdDraftSet,cmdFoldersAdd,cmdFoldersCreate,cmdFoldersDelete,cmdFoldersExcludeAdd,
+cmdBansAdd,cmdBansCheck,cmdBansList,cmdBansRemove,cmdChatsActivity,cmdChatsFolder,cmdChatsInfo,cmdChatsList,cmdChatsResolve,cmdChatsSearch,cmdChatsStatus,cmdChatsUnread,cmdFoldersMetadata,cmdContactsAdd,cmdContactsBlock,cmdContactsDelete,cmdContactsList,cmdContactsUnblock,cmdDraftClear,cmdDraftSet,cmdFoldersAdd,cmdFoldersCreate,cmdFoldersDelete,cmdFoldersExcludeAdd,
 cmdFoldersExcludeRemove,cmdFoldersInfo,cmdFoldersList,cmdFoldersPin,cmdFoldersRemove,cmdFoldersRename,cmdFoldersReorder,cmdFoldersSources,cmdFoldersUnpin,cmdFoldersUpdate,cmdGroupAdd,cmdGroupCreate,cmdGroupDescription,cmdGroupInfo,cmdGroupKick,cmdGroupLeave,cmdGroupMembers,cmdGroupTitle,cmdMe,cmdMediaDownload,cmdMediaSend,cmdMsgDelete,cmdMsgEdit,cmdMsgForward,cmdMsgMarkRead,cmdMsgPin,cmdMsgRead,cmdMsgSchedule,cmdMsgScheduleDelete,cmdMsgScheduleList,cmdMsgSearch,cmdMsgSend,cmdMsgUnpin,cmdProfileSetBio,
 cmdProfileSetName,
 cmdProfileSetUsername

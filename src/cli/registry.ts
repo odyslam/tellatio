@@ -29,6 +29,7 @@ import {
   cmdFoldersExcludeRemove,
   cmdFoldersInfo,
   cmdFoldersList,
+  cmdFoldersMetadata,
   cmdFoldersPin,
   cmdFoldersRemove,
   cmdFoldersRename,
@@ -166,6 +167,11 @@ const folders = Cli.create("folders", { description: "Manage folders: create/del
   .command("list", {
     description: "List all folders",
     run: () => runTelegram(cmdFoldersList),
+  })
+  .command("metadata", {
+    description: "Read recent message metadata for exact folder members in batches",
+    args: z.object({ names: z.string().describe("Comma-separated exact folder names") }),
+    run: (c) => runTelegram(() => cmdFoldersMetadata([c.args.names])),
   })
   .command("info", {
     description: "Show folder settings and explicit included, pinned, and excluded peer IDs",
