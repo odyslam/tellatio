@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { selectIndexedPeer } from "../../src/cli/peer-index";
+const peers = Array.from({length: 324}, (_,i) => [`user:${i+1}`, {id:i+1}] as [string,{id:number}]);
+assert.equal(selectIndexedPeer(peers, "1")?.id,1);
+assert.equal(selectIndexedPeer(peers, "324")?.id,324);
+assert.equal(selectIndexedPeer(peers, "999999"),undefined);
+assert.equal(selectIndexedPeer(peers, "@alice"),undefined);
+const collision = [...peers, ["channel:324", {id:999}] as [string,{id:number}]];
+assert.throws(()=>selectIndexedPeer(collision,"324"),/Ambiguous/);
+assert.equal(selectIndexedPeer(collision,"user:324")?.id,324);
+assert.equal(selectIndexedPeer(collision,"channel:324")?.id,999);
+assert.equal(selectIndexedPeer(collision,"-100324")?.id,999);
+assert.equal(selectIndexedPeer([["chat:324",{id:8}]],"-324")?.id,8);
+assert.equal(selectIndexedPeer([...peers,...peers],"324")?.id,324);
+async function actualResolver(){
+ const {Api,TelegramClient}=require('telegram'),R=require('../../src/cli/runtime');
+ let resolutions=0,scans=0;
+ const raw=peers.map(([,p])=>new Api.InputPeerUser({userId:BigInt(p.id),accessHash:BigInt(1)}));
+ const filters=[new Api.DialogFilter({id:2,title:R.folderTitle('Work'),includePeers:raw,pinnedPeers:[],excludePeers:[]})];
+ TelegramClient.prototype.connect=async()=>true;TelegramClient.prototype.disconnect=async()=>{};
+ TelegramClient.prototype.invoke=async()=>({filters});
+ TelegramClient.prototype.getDialogs=async()=>{scans++;throw Error('Unexpected recent-dialog scan');};
+ TelegramClient.prototype.getEntity=async(p:any)=>{resolutions++;assert(p instanceof Api.InputPeerUser);assert.equal(String(p.userId),'324');return new Api.User({id:BigInt(324),firstName:'Fixture'});};
+ const session=Buffer.alloc(263,1);session[0]=2;session.set([149,154,167,51],1);session.writeUInt16BE(443,5);
+ process.env.TELEGRAM_API_ID='1';process.env.TELEGRAM_API_HASH='synthetic';process.env.TELEGRAM_SESSION='1'+session.toString('base64');process.env.TELLATIO_BAN_FOLDER_NAME='Banned';
+ await R.runTelegram(async()=>{assert.equal(String((await R.resolveEntity('user:324')).id),'324');assert.equal(await R.resolveEntityFromDialogFilters('user:999999'),undefined);});
+ assert.equal(resolutions,1);assert.equal(scans,0);
+ console.log('peer-index offline checks passed: 324 peers, one exact entity RPC, zero recent-dialog scans');
+}
+actualResolver().catch(e=>{console.error(e);process.exitCode=1;});

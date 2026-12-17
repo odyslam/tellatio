@@ -16,6 +16,7 @@ import {
 import { evaluateWriteGuard, sanitizeUntrusted, sanitizeUntrustedValue } from "../shared/guard";
 import { readSecret } from "../shared/secret";
 import { serialCommands } from "./serial";
+import { selectIndexedPeer } from "./peer-index";
 import { createCLIClient } from "./transport";
 
 process.on("unhandledRejection", (reason) => {
@@ -458,23 +459,18 @@ async function disconnect(): Promise<void> {
 // ─── Entity Resolution ─────────────────────────────────────────
 
 async function resolveEntity(identifier: string): Promise<any> {
-  // Try as username, phone, or ID
-  try {
-    return await client.getEntity(identifier);
-  } catch {
-    // Try as numeric ID
-    try {
-      const id = BigInt(identifier);
-      return await client.getEntity(id as any);
-    } catch {
-      const dialogEntity = await resolveEntityFromRecentDialogs(identifier);
-      if (dialogEntity) return dialogEntity;
-
-      const folderEntity = await resolveEntityFromDialogFilters(identifier);
-      if (folderEntity) return folderEntity;
-
-      die(`Cannot resolve "${identifier}". Use a username, phone (+...), or numeric ID.`);
-    }
+  // Folder input peers carry the required type/access hash. Never resolve unrelated
+  // peers, and never silently choose between a user/chat/channel sharing an ID.
+  if (/^(?:(?:user|chat|channel):)?-?[0-9]+$/.test(identifier)) {
+    const folderEntity = await resolveEntityFromDialogFilters(identifier);
+    if (folderEntity) return folderEntity;
+    if (/^(user|chat|channel):/.test(identifier)) die("Typed peer unavailable in current folders");
+  }
+  try { return await client.getEntity(/^-?[0-9]+$/.test(identifier) ? BigInt(identifier) as any : identifier); }
+  catch {
+    const dialogEntity = await resolveEntityFromRecentDialogs(identifier);
+    if (dialogEntity) return dialogEntity;
+    die("Cannot resolve peer; use a verified username or typed folder peer");
   }
 }
 
@@ -509,29 +505,16 @@ async function resolveEntityFromRecentDialogs(identifier: string): Promise<unkno
 }
 
 async function resolveEntityFromDialogFilters(identifier: string): Promise<unknown | undefined> {
-  const filters = await loadDialogFilters();
-  const seen = new Set<string>();
-
-  for (const filter of filters) {
+  const entries = (await loadDialogFilters()).flatMap(filter => {
     const peers = filter instanceof Api.DialogFilter
       ? [...filter.includePeers, ...filter.excludePeers, ...filter.pinnedPeers]
-      : filter instanceof Api.DialogFilterChatlist
-        ? [...filter.includePeers, ...filter.pinnedPeers]
-        : [];
-
-    for (const peer of peers) {
-      const key = inputPeerKey(peer);
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      try {
-        const entity = await client.getEntity(peer);
-        if (entityIdString(entity) === identifier) return entity;
-      } catch {}
-    }
-  }
-
-  return undefined;
+      : filter instanceof Api.DialogFilterChatlist ? [...filter.includePeers, ...filter.pinnedPeers] : [];
+    return peers.map(peer => [inputPeerKey(peer), peer] as [string, Api.TypeInputPeer]);
+  });
+  const peer = selectIndexedPeer(entries, identifier);
+  if (!peer) return undefined;
+  // One exact resolution at most. Failure is unknown, not no activity.
+  try { return await client.getEntity(peer); } catch { return undefined; }
 }
 
 function serializeUser(u: Api.User): Record<string, unknown> {
