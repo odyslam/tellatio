@@ -147,7 +147,8 @@ async function cmdFoldersMetadata(positional: string[]): Promise<void> {
   const {chats, missing} = await readFolderMetadata(positional);
   out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, chats, missing });
 }
-async function readFolderMetadata(positional: string[], suppliedFilters?: Api.TypeDialogFilter[]) {
+async function readFolderMetadata(positional: string[], suppliedFilters?: Api.TypeDialogFilter[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const names = (positional[0] || "").split(",").map((n) => n.trim()).filter(Boolean);
   if (!names.length || names.length > 20) die("Usage: tellatio folders metadata <name[,name...]> (1..20 folders)");
   const filters = suppliedFilters || await loadDialogFilters();
@@ -173,6 +174,7 @@ async function readFolderMetadata(positional: string[], suppliedFilters?: Api.Ty
   }
   const entries = [...peers.entries()];
   for (let i = 0; i < entries.length; i += 100) {
+    signal?.throwIfAborted(); // A timed-out earlier batch must not schedule another.
     const batch = entries.slice(i, i + 100);
     const result = await client.invoke(new Api.messages.GetPeerDialogs({
       peers: batch.map(([, peer]) => new Api.InputDialogPeer({ peer })),
@@ -229,8 +231,10 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
     return {id:message.id,dateISO:messageDateISO(message.date),out:message.out,senderId:message.senderId?.toString(),senderUsername:message.sender instanceof Api.User?message.sender.username:undefined,verifiedReal:real};
   }
   const result=await collectReadOnly({
-    inventory:async()=>{
+    inventory:async signal=>{
+      signal.throwIfAborted();
       const filters=await loadDialogFilters();
+      signal.throwIfAborted();
       names=names.filter(n=>!optional.has(n)||filters.some(f=>(f instanceof Api.DialogFilter||f instanceof Api.DialogFilterChatlist)&&dialogFolderTitle(f)===n));
       if(!names.length)throw new Error("Empty collector scope");
       const folders=names.map(name=>{const folder=selectDialogFolder(filters,name);assertNotBanFolderName(dialogFolderTitle(folder),"read");return folder;});
@@ -241,27 +245,30 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
       // Filter excluded peers before fetching their metadata, not after exposure.
       const scoped=folders.map(f=>({...f,includePeers:f.includePeers.filter(p=>!privateIds.has(inputPeerKey(p).split(":")[1])),pinnedPeers:f.pinnedPeers.filter(p=>!privateIds.has(inputPeerKey(p).split(":")[1]))}));
       const snapshots=filters.map(f=>{const at=folders.indexOf(f as any);return at<0?f:Object.assign(Object.create(Object.getPrototypeOf(f)),scoped[at]);});
-      const r=await readFolderMetadata([names.join(",")],snapshots);
+      const r=await readFolderMetadata([names.join(",")],snapshots,signal);
       for(const [key,entity] of r.resolved)entities.set(key,entity);
       const membership=new Map<string,string[]>();
       for(let i=0;i<scoped.length;i++)for(const p of [...scoped[i].includePeers,...scoped[i].pinnedPeers]){const key=inputPeerKey(p);membership.set(key,[...new Set([...(membership.get(key)||[]),names[i]])]);}
       const chats=r.chats.filter(c=>!self.has(String(c.username||"").toLowerCase())&&!excludedName(String(c.name||""))).map(c=>({peer:String(c.peer),id:String(c.id),name:String(c.name||""),username:typeof c.username==="string"?c.username:undefined,isUser:c.isUser===true,folders:membership.get(String(c.peer))||[],lastMessage:c.lastMessage as Last|null})) as Chat[];
       return {chats,failures:r.missing.map(p=>`metadata-unknown:${p}`),folders:scoped.map((f,i)=>({title:names[i],includePeers:f.includePeers.map(inputPeerKey),pinnedPeers:f.pinnedPeers.map(inputPeerKey)}))};
     },
-    tail:async(peer,limit)=>{
+    tail:async(peer,limit,signal)=>{
+      signal.throwIfAborted();
       const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector tail");
       return filterBannedMessages(await client.getMessages(entity,{limit}),loadCliBanList()).map(metadata);
     },
-    members:async(peer,limit)=>{
+    members:async(peer,limit,signal)=>{
+      signal.throwIfAborted();
       const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector members");
       const all=await client.getParticipants(entity,{limit:limit+1});
       const complete=Number.isInteger(all.total)&&all.total===all.length&&all.length<=limit;
       const items=all.filter((u):u is Api.User=>u instanceof Api.User).map(u=>{const key=`user:${u.id}`;entities.set(key,u);return {peer:key,id:String(u.id),username:u.username,excluded:!!u.bot||excludedName([u.firstName,u.lastName].filter(Boolean).join(" "))||!!matchBannedEntity(loadCliBanList(),u)||excludedIds.has(key)||self.has(String(u.username||"").toLowerCase())} as Member;});
       return {items,complete:complete&&items.length===all.length};
     },
-    memberDialogs:async(members)=>{
+    memberDialogs:async(members,signal)=>{
       const found=new Map<string,Last|null>();
       for(let i=0;i<members.length;i+=100){
+        signal.throwIfAborted();
         const part=members.slice(i,i+100);
         const r=await client.invoke(new Api.messages.GetPeerDialogs({peers:part.map(m=>new Api.InputDialogPeer({peer:utils.getInputPeer(entities.get(m.peer))}))}));
         const map=new Map([...r.users,...r.chats].map(e=>[utils.getPeerId(e),e]));

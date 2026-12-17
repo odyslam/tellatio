@@ -6,10 +6,10 @@ export type Chat = { peer: string; id: string; name?: string; username?: string;
 export type Member = { peer: string; id: string; username?: string; excluded: boolean };
 export type Inventory = { chats: Chat[]; failures: string[]; folders: Record<string, unknown>[] };
 export type Ports = {
-  inventory: () => Promise<Inventory>;
-  tail: (peer: string, limit: number) => Promise<Last[]>;
-  members: (peer: string, limit: number) => Promise<{items: Member[]; complete: boolean}>;
-  memberDialogs: (members: Member[]) => Promise<Map<string, Last | null>>;
+  inventory: (signal: AbortSignal) => Promise<Inventory>;
+  tail: (peer: string, limit: number, signal: AbortSignal) => Promise<Last[]>;
+  members: (peer: string, limit: number, signal: AbortSignal) => Promise<{items: Member[]; complete: boolean}>;
+  memberDialogs: (members: Member[], signal: AbortSignal) => Promise<Map<string, Last | null>>;
 };
 export type Limits = { maxChats: number; maxGroups: number; maxMemberDms: number; messageLimit: number; memberLimit: number; rpcTimeoutMs: number; timeoutMs: number };
 export const defaults: Limits = { maxChats:500,maxGroups:500,maxMemberDms:3000,messageLimit:12,memberLimit:100,rpcTimeoutMs:20000,timeoutMs:240000 };
@@ -21,17 +21,20 @@ export async function collectReadOnly(ports: Ports, overrides: Partial<Limits> =
   }
   const started=clock(), failures:string[]=[], rows:any[]=[], dmCache=new Map<string,Last|null>();
   let calls=0, groups=0, memberDms=0;
-  async function read<T>(fn:()=>Promise<T>):Promise<T> {
+  const controller=new AbortController();
+  function stop(reason:string):Stop {const error=new Stop(reason);controller.abort(error);return error;}
+  async function read<T>(fn:(signal:AbortSignal)=>Promise<T>):Promise<T> {
+    controller.signal.throwIfAborted();
     const remaining=Math.min(limits.rpcTimeoutMs,limits.timeoutMs-(clock()-started));
-    if(remaining<=0)throw new Stop("collection-deadline");
+    if(remaining<=0)throw stop("collection-deadline");
     calls++;let timer:ReturnType<typeof setTimeout>|undefined;
-    try {return await Promise.race([fn(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Stop("rpc-timeout")),remaining);})]);}
+    try {return await Promise.race([fn(controller.signal),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(stop("rpc-timeout")),remaining);})]);}
     finally {if(timer)clearTimeout(timer);}
   }
   function valid(m:Last|null|undefined):m is Last {return !!m&&m.verifiedReal===true&&Number.isSafeInteger(m.id)&&m.id>0&&typeof m.dateISO==='string'&&Number.isFinite(Date.parse(m.dateISO))&&typeof m.out==='boolean';}
   async function last(peer:string,metadata:Last|null):Promise<Last|null> {
     if(valid(metadata))return metadata;
-    const messages=await read(()=>ports.tail(peer,limits.messageLimit));
+    const messages=await read(signal=>ports.tail(peer,limits.messageLimit,signal));
     // Service-only/capped/empty history is unknown, never inferred inactive.
     const real=messages.filter(valid).sort((a,b)=>Date.parse(b.dateISO!)-Date.parse(a.dateISO!)||b.id-a.id);
     if(!real.length)failures.push(`tail-unknown:${peer}`);
@@ -47,14 +50,14 @@ export async function collectReadOnly(ports: Ports, overrides: Partial<Limits> =
         row.lastMessage=await last(chat.peer,chat.lastMessage);
         if(chat.isUser)continue;
         if(groups++>=limits.maxGroups){failures.push(`group-cap:${chat.peer}`);continue;}
-        const members=await read(()=>ports.members(chat.peer,limits.memberLimit));
+        const members=await read(signal=>ports.members(chat.peer,limits.memberLimit,signal));
         row.membersComplete=members.complete;
         if(!members.complete){failures.push(`members-incomplete:${chat.peer}`);continue;}
         const wanted=members.items.filter(m=>!m.excluded);
         const fresh=wanted.filter(m=>!dmCache.has(m.peer));
         if(memberDms+fresh.length>limits.maxMemberDms){row.membersComplete=false;failures.push(`member-dm-cap:${chat.peer}`);continue;}
         memberDms+=fresh.length;
-        const dialogs=fresh.length?await read(()=>ports.memberDialogs(fresh)):new Map<string,Last|null>();
+        const dialogs=fresh.length?await read(signal=>ports.memberDialogs(fresh,signal)):new Map<string,Last|null>();
         for(const m of fresh)dmCache.set(m.peer,await last(m.peer,dialogs.get(m.peer)||null));
         for(const m of wanted){const newest=dmCache.get(m.peer)||null;row.memberDMs.push({peer:m.peer,lastMessage:newest});if(!newest)row.membersComplete=false;}
         if(!row.membersComplete)failures.push(`member-dm-unknown:${chat.peer}`);
