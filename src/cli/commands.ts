@@ -215,7 +215,12 @@ async function readFolderMetadata(positional: string[], suppliedFilters?: Api.Ty
 
 // The registry wraps this whole operation in one runTelegram lifecycle/lock.
 async function cmdCollect(flags: Record<string,string>): Promise<void> {
-  const names=csv(flags.folders||""),exclusions=csv(flags["exclude-folders"]||""),self=new Set(csv(flags["exclude-users"]||"").map(s=>s.toLowerCase()));
+  let names=csv(flags.folders||"");
+  const optional=new Set(csv(flags["optional-folders"]||""));
+  const normalize=(s:string)=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+  const excludedNames=csv(flags["exclude-names"]||"").map(normalize);
+  const excludedName=(name:string)=>excludedNames.some(n=>n.length>0&&normalize(name).includes(n));
+  const exclusions=csv(flags["exclude-folders"]||""),self=new Set(csv(flags["exclude-users"]||"").map(s=>s.toLowerCase()));
   if(!names.length||names.length>20||!exclusions.length||exclusions.length>20)die("Collector needs 1..20 explicit scope and exclusion folders");
   const entities=new Map<string,any>();
   let excludedIds=new Set<string>();
@@ -226,6 +231,8 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
   const result=await collectReadOnly({
     inventory:async()=>{
       const filters=await loadDialogFilters();
+      names=names.filter(n=>!optional.has(n)||filters.some(f=>(f instanceof Api.DialogFilter||f instanceof Api.DialogFilterChatlist)&&dialogFolderTitle(f)===n));
+      if(!names.length)throw new Error("Empty collector scope");
       const folders=names.map(name=>{const folder=selectDialogFolder(filters,name);assertNotBanFolderName(dialogFolderTitle(folder),"read");return folder;});
       const omitted=exclusions.map(name=>selectDialogFolder(filters,name)); // Missing privacy scope fails closed.
       if([...folders,...omitted].some(f=>f instanceof Api.DialogFilter && folderHasBuiltInSource(f)))throw new Error("Dynamic folder scope needs review");
@@ -238,7 +245,7 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
       for(const [key,entity] of r.resolved)entities.set(key,entity);
       const membership=new Map<string,string[]>();
       for(let i=0;i<scoped.length;i++)for(const p of [...scoped[i].includePeers,...scoped[i].pinnedPeers]){const key=inputPeerKey(p);membership.set(key,[...new Set([...(membership.get(key)||[]),names[i]])]);}
-      const chats=r.chats.filter(c=>!self.has(String(c.username||"").toLowerCase())).map(c=>({peer:String(c.peer),id:String(c.id),name:String(c.name||""),username:typeof c.username==="string"?c.username:undefined,isUser:c.isUser===true,folders:membership.get(String(c.peer))||[],lastMessage:c.lastMessage as Last|null})) as Chat[];
+      const chats=r.chats.filter(c=>!self.has(String(c.username||"").toLowerCase())&&!excludedName(String(c.name||""))).map(c=>({peer:String(c.peer),id:String(c.id),name:String(c.name||""),username:typeof c.username==="string"?c.username:undefined,isUser:c.isUser===true,folders:membership.get(String(c.peer))||[],lastMessage:c.lastMessage as Last|null})) as Chat[];
       return {chats,failures:r.missing.map(p=>`metadata-unknown:${p}`),folders:scoped.map((f,i)=>({title:names[i],includePeers:f.includePeers.map(inputPeerKey),pinnedPeers:f.pinnedPeers.map(inputPeerKey)}))};
     },
     tail:async(peer,limit)=>{
@@ -249,7 +256,7 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
       const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector members");
       const all=await client.getParticipants(entity,{limit:limit+1});
       const complete=Number.isInteger(all.total)&&all.total===all.length&&all.length<=limit;
-      const items=all.filter((u):u is Api.User=>u instanceof Api.User).map(u=>{const key=`user:${u.id}`;entities.set(key,u);return {peer:key,id:String(u.id),username:u.username,excluded:!!u.bot||!!matchBannedEntity(loadCliBanList(),u)||excludedIds.has(key)||self.has(String(u.username||"").toLowerCase())} as Member;});
+      const items=all.filter((u):u is Api.User=>u instanceof Api.User).map(u=>{const key=`user:${u.id}`;entities.set(key,u);return {peer:key,id:String(u.id),username:u.username,excluded:!!u.bot||excludedName([u.firstName,u.lastName].filter(Boolean).join(" "))||!!matchBannedEntity(loadCliBanList(),u)||excludedIds.has(key)||self.has(String(u.username||"").toLowerCase())} as Member;});
       return {items,complete:complete&&items.length===all.length};
     },
     memberDialogs:async(members)=>{

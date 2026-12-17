@@ -12,7 +12,7 @@ export type Ports = {
   memberDialogs: (members: Member[]) => Promise<Map<string, Last | null>>;
 };
 export type Limits = { maxChats: number; maxGroups: number; maxMemberDms: number; messageLimit: number; memberLimit: number; rpcTimeoutMs: number; timeoutMs: number };
-export const defaults: Limits = { maxChats:500,maxGroups:40,maxMemberDms:200,messageLimit:12,memberLimit:100,rpcTimeoutMs:20000,timeoutMs:240000 };
+export const defaults: Limits = { maxChats:500,maxGroups:500,maxMemberDms:3000,messageLimit:12,memberLimit:100,rpcTimeoutMs:20000,timeoutMs:240000 };
 class Stop extends Error {}
 export async function collectReadOnly(ports: Ports, overrides: Partial<Limits> = {}, clock=Date.now) {
   const limits = {...defaults,...overrides};

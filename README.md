@@ -44,10 +44,12 @@ pnpm tellatio collect --folders "BD Hot,BD Pipeline" --exclude-folders "FRENS,Li
 One connection batches exact folder peers and member DMs. Only message metadata
 leaves the command; unknown peers, incomplete members, service-only histories,
 caps and timeouts remain `partial`, never "inactive". Required exclusion folders
-must exist. Defaults cap 500 chats, 40 groups, 200 member DMs and 4 minutes; lower
+must exist. Defaults cap 500 chats/groups, 3,000 member DMs and 4 minutes; lower
 budgets with `--timeout-ms` / `--rpc-timeout-ms`. A timeout aborts collection and
 disconnects instead of starting another RPC. This does not install or switch a
 scheduler. Numeric resolver collisions require `user:`, `chat:` or `channel:`.
+Use `--optional-folders` only for explicitly optional scope names;
+`--exclude-users` and `--exclude-names` apply trusted policy before tail/member reads.
 
 ### Folders
 

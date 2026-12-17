@@ -80,12 +80,14 @@ const collect = Cli.create("collect", {
   description: "Read scoped folders, real-message metadata and member DMs through one connection; no writes or message bodies",
   options: z.object({
     folders: z.string().describe("Comma-separated exact static folder names"),
+    optionalFolders: z.string().default("").describe("Explicitly optional scope folders"),
+    excludeNames: z.string().default("").describe("Trusted comma-separated display-name exclusions"),
     excludeFolders: z.string().describe("Required privacy exclusion folder names"),
     excludeUsers: z.string().default("").describe("Trusted policy self/team/excluded usernames"),
     timeoutMs: z.number().default(240000).describe("Total budget, at most 240000ms"),
     rpcTimeoutMs: z.number().default(20000).describe("Per-operation budget, at most 20000ms; timeout aborts collection"),
   }),
-  run: (c) => runTelegram(() => cmdCollect(commandFlags({folders:c.options.folders,"exclude-folders":c.options.excludeFolders,"exclude-users":c.options.excludeUsers,"timeout-ms":c.options.timeoutMs,"rpc-timeout-ms":c.options.rpcTimeoutMs}))),
+  run: (c) => runTelegram(() => cmdCollect(commandFlags({folders:c.options.folders,"exclude-folders":c.options.excludeFolders,"optional-folders":c.options.optionalFolders,"exclude-names":c.options.excludeNames,"exclude-users":c.options.excludeUsers,"timeout-ms":c.options.timeoutMs,"rpc-timeout-ms":c.options.rpcTimeoutMs}))),
 });
 
 const chats = Cli.create("chats", { description: "Inspect Telegram chats and folders" })
