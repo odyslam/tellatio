@@ -87,7 +87,7 @@ const collect = Cli.create("collect", {
     timeoutMs: z.number().default(240000).describe("Total budget, at most 240000ms"),
     rpcTimeoutMs: z.number().default(20000).describe("Per-operation budget, at most 20000ms; timeout aborts collection"),
   }),
-  run: (c) => runTelegram(() => cmdCollect(commandFlags({folders:c.options.folders,"exclude-folders":c.options.excludeFolders,"optional-folders":c.options.optionalFolders,"exclude-names":c.options.excludeNames,"exclude-users":c.options.excludeUsers,"timeout-ms":c.options.timeoutMs,"rpc-timeout-ms":c.options.rpcTimeoutMs}))),
+  run: (c) => runTelegram(() => cmdCollect(commandFlags({folders:c.options.folders,"exclude-folders":c.options.excludeFolders,"optional-folders":c.options.optionalFolders,"exclude-names":c.options.excludeNames,"exclude-users":c.options.excludeUsers,"timeout-ms":c.options.timeoutMs,"rpc-timeout-ms":c.options.rpcTimeoutMs})),{indexedReads:true}),
 });
 
 const chats = Cli.create("chats", { description: "Inspect Telegram chats and folders" })

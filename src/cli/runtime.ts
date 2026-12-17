@@ -65,6 +65,8 @@ function requireEnv(name: string): string {
 const exclusively = serialCommands();
 let commandOutput: unknown;
 let activeBanList: BanList = compileBanList([]);
+let cacheReadFolders=false;
+let readFolderSnapshot:Api.TypeDialogFilter[]|undefined;
 
 function die(msg: string): never {
   throw new Error(msg);
@@ -79,17 +81,18 @@ function numFlag(flags: Record<string, string>, name: string, def: number): numb
   return v ? parseInt(v, 10) : def;
 }
 
-async function runTelegram(operation: () => Promise<void>): Promise<unknown> {
+async function runTelegram(operation: () => Promise<void>, options:{indexedReads?:boolean}={}): Promise<unknown> {
   return exclusively(async () => {
     commandOutput = undefined;
+    cacheReadFolders=options.indexedReads===true;readFolderSnapshot=undefined;
     loadEnv();
     try {
       await connect();
-      await refreshActiveBanList();
+      if(cacheReadFolders)await refreshIndexedBanList();else await refreshActiveBanList();
       await operation();
       return commandOutput ?? null;
     } finally {
-      await disconnect();
+      try{await disconnect();}finally{cacheReadFolders=false;readFolderSnapshot=undefined;}
     }
   });
 }
@@ -168,6 +171,23 @@ function assertNotBanFolderName(name: string, operation: string): void {
 
 function loadCliBanList(): BanList {
   return activeBanList;
+}
+
+// Collector-only ban index: stable folder IDs already prove whom to exclude.
+// No per-peer resolution or names are needed for read filtering. Other commands
+// retain the detailed ban-list behavior. Dynamic/unknown scope fails closed.
+async function refreshIndexedBanList():Promise<void>{
+ const matches=namedDialogFolders(await loadDialogFilters()).filter(f=>dialogFolderTitle(f)===banFolderNameFromEnv());
+ if(matches.length>1)die("Ambiguous ban folder; refusing unfiltered reads");
+ const folder=matches[0];
+ if(folder instanceof Api.DialogFilter&&folderHasBuiltInSource(folder))die("Dynamic ban folder needs review");
+ const entries:BannedTelegramUser[]=[];
+ if(folder)for(const peer of [...folder.includePeers,...folder.pinnedPeers]){
+  const key=inputPeerKey(peer),match=/^(user|chat|channel):([0-9]+)$/.exec(key);
+  if(!match)die("Unsupported ban peer; refusing unfiltered reads");
+  entries.push({chatId:match[2],chatType:match[1]==="user"?"dm":match[1]==="chat"?"group":"channel",...(match[1]==="user"?{userId:match[2]}:{}),source:"folder"});
+ }
+ activeBanList=compileBanList([...parseEnvBannedUsers(),...entries]);
 }
 
 async function refreshActiveBanList(): Promise<void> {
@@ -627,7 +647,9 @@ function serializeFolder(folder: NamedDialogFolder): Record<string, unknown> {
 }
 
 async function loadDialogFilters(): Promise<Api.TypeDialogFilter[]> {
+  if(cacheReadFolders&&readFolderSnapshot)return readFolderSnapshot;
   const result = await client.invoke(new Api.messages.GetDialogFilters());
+  if(cacheReadFolders)readFolderSnapshot=result.filters;
   return result.filters;
 }
 
