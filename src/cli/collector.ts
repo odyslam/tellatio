@@ -1,0 +1,69 @@
+// One read-only collection lifecycle. All provider work stays behind these ports.
+// A timed-out RPC is not cancellable: abort the whole collection, never start
+// another RPC while it could still be running. runTelegram disconnects in finally.
+export type Last = { id: number; dateISO: string | null; out: boolean; senderId?: string; senderUsername?: string; verifiedReal?: boolean };
+export type Chat = { peer: string; id: string; name?: string; username?: string; isUser: boolean; folders: string[]; lastMessage: Last | null };
+export type Member = { peer: string; id: string; username?: string; excluded: boolean };
+export type Inventory = { chats: Chat[]; failures: string[]; folders: Record<string, unknown>[] };
+export type Ports = {
+  inventory: () => Promise<Inventory>;
+  tail: (peer: string, limit: number) => Promise<Last[]>;
+  members: (peer: string, limit: number) => Promise<{items: Member[]; complete: boolean}>;
+  memberDialogs: (members: Member[]) => Promise<Map<string, Last | null>>;
+};
+export type Limits = { maxChats: number; maxGroups: number; maxMemberDms: number; messageLimit: number; memberLimit: number; rpcTimeoutMs: number; timeoutMs: number };
+export const defaults: Limits = { maxChats:500,maxGroups:40,maxMemberDms:200,messageLimit:12,memberLimit:100,rpcTimeoutMs:20000,timeoutMs:240000 };
+class Stop extends Error {}
+export async function collectReadOnly(ports: Ports, overrides: Partial<Limits> = {}, clock=Date.now) {
+  const limits = {...defaults,...overrides};
+  for (const k of Object.keys(defaults) as (keyof Limits)[]) {
+    if (!Number.isInteger(limits[k]) || limits[k]<1 || limits[k]>defaults[k]) throw new Error("Invalid collector budget");
+  }
+  const started=clock(), failures:string[]=[], rows:any[]=[], dmCache=new Map<string,Last|null>();
+  let calls=0, groups=0, memberDms=0;
+  async function read<T>(fn:()=>Promise<T>):Promise<T> {
+    const remaining=Math.min(limits.rpcTimeoutMs,limits.timeoutMs-(clock()-started));
+    if(remaining<=0)throw new Stop("collection-deadline");
+    calls++;let timer:ReturnType<typeof setTimeout>|undefined;
+    try {return await Promise.race([fn(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Stop("rpc-timeout")),remaining);})]);}
+    finally {if(timer)clearTimeout(timer);}
+  }
+  function valid(m:Last|null|undefined):m is Last {return !!m&&m.verifiedReal===true&&Number.isSafeInteger(m.id)&&m.id>0&&typeof m.dateISO==='string'&&Number.isFinite(Date.parse(m.dateISO))&&typeof m.out==='boolean';}
+  async function last(peer:string,metadata:Last|null):Promise<Last|null> {
+    if(valid(metadata))return metadata;
+    const messages=await read(()=>ports.tail(peer,limits.messageLimit));
+    // Service-only/capped/empty history is unknown, never inferred inactive.
+    const real=messages.filter(valid).sort((a,b)=>Date.parse(b.dateISO!)-Date.parse(a.dateISO!)||b.id-a.id);
+    if(!real.length)failures.push(`tail-unknown:${peer}`);
+    return real[0]||null;
+  }
+  let folders:Record<string,unknown>[]=[];
+  try {
+    const inventory=await read(ports.inventory);folders=inventory.folders;failures.push(...inventory.failures);
+    if(inventory.chats.length>limits.maxChats)failures.push("chat-cap");
+    for(const chat of inventory.chats.slice(0,limits.maxChats)) {
+      const row={...chat,lastMessage:null as Last|null,memberDMs:[] as {peer:string;lastMessage:Last|null}[],membersComplete:chat.isUser};rows.push(row);
+      try {
+        row.lastMessage=await last(chat.peer,chat.lastMessage);
+        if(chat.isUser)continue;
+        if(groups++>=limits.maxGroups){failures.push(`group-cap:${chat.peer}`);continue;}
+        const members=await read(()=>ports.members(chat.peer,limits.memberLimit));
+        row.membersComplete=members.complete;
+        if(!members.complete){failures.push(`members-incomplete:${chat.peer}`);continue;}
+        const wanted=members.items.filter(m=>!m.excluded);
+        const fresh=wanted.filter(m=>!dmCache.has(m.peer));
+        if(memberDms+fresh.length>limits.maxMemberDms){row.membersComplete=false;failures.push(`member-dm-cap:${chat.peer}`);continue;}
+        memberDms+=fresh.length;
+        const dialogs=fresh.length?await read(()=>ports.memberDialogs(fresh)):new Map<string,Last|null>();
+        for(const m of fresh)dmCache.set(m.peer,await last(m.peer,dialogs.get(m.peer)||null));
+        for(const m of wanted){const newest=dmCache.get(m.peer)||null;row.memberDMs.push({peer:m.peer,lastMessage:newest});if(!newest)row.membersComplete=false;}
+        if(!row.membersComplete)failures.push(`member-dm-unknown:${chat.peer}`);
+      } catch(e) {
+        if(e instanceof Stop || /AUTH_KEY_DUPLICATED|SESSION_REVOKED/.test(e instanceof Error?e.message:""))throw e;
+        failures.push(`peer-read-failed:${chat.peer}`); // No provider body in receipts.
+      }
+    }
+  } catch(e) {failures.push(e instanceof Stop?e.message:"collection-failed");}
+  return {schemaVersion:1,kind:"telegram-collection",status:failures.length?"partial":"complete",startedAt:new Date(started).toISOString(),observedAt:new Date(clock()).toISOString(),
+    proof:{complete:failures.length===0,chats:rows.length,groups,memberDms,operations:calls},folders,chats:rows,failures};
+}

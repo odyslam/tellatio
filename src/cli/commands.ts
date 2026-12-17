@@ -56,6 +56,7 @@ import {
   validateDialogFolderName
 } from "./runtime";
 import { parseTimeFilter, parseUntilFilter } from "./time";
+import { collectReadOnly, type Chat, type Last, type Member } from "./collector";
 
 function serializeMessage(m: Api.Message): Record<string, unknown> {
   let senderName = "Unknown";
@@ -143,10 +144,15 @@ function serializeDialogMetadata(d: {
 // One connection and batched GetPeerDialogs for exact folder peers, including
 // archived/old peers outside getDialogs' recent page. Never infer absent as old.
 async function cmdFoldersMetadata(positional: string[]): Promise<void> {
+  const {chats, missing} = await readFolderMetadata(positional);
+  out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, chats, missing });
+}
+async function readFolderMetadata(positional: string[], suppliedFilters?: Api.TypeDialogFilter[]) {
   const names = (positional[0] || "").split(",").map((n) => n.trim()).filter(Boolean);
   if (!names.length || names.length > 20) die("Usage: tellatio folders metadata <name[,name...]> (1..20 folders)");
-  const filters = await loadDialogFilters();
+  const filters = suppliedFilters || await loadDialogFilters();
   const banList = loadCliBanList();
+  const resolved = new Map<string, any>();
   const peers = new Map<string, Api.TypeInputPeer>();
   for (const name of names) {
     const folder = selectDialogFolder(filters, name);
@@ -198,10 +204,75 @@ async function cmdFoldersMetadata(positional: string[]): Promise<void> {
       // service event. No text/media content leaves this command.
       const real = m instanceof Api.Message && (Boolean(m.message?.trim()) || Boolean(m.media && !(m.media instanceof Api.MessageMediaEmpty)));
       (row.lastMessage as Record<string, unknown>).verifiedReal = real;
+      row.peer = key;
+      row.username = chat.username;
+      resolved.set(key, entity);
       chats.push(row);
     }
   }
-  out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, chats, missing });
+  return {chats,missing,resolved};
+}
+
+// The registry wraps this whole operation in one runTelegram lifecycle/lock.
+async function cmdCollect(flags: Record<string,string>): Promise<void> {
+  const names=csv(flags.folders||""),exclusions=csv(flags["exclude-folders"]||""),self=new Set(csv(flags["exclude-users"]||"").map(s=>s.toLowerCase()));
+  if(!names.length||names.length>20||!exclusions.length||exclusions.length>20)die("Collector needs 1..20 explicit scope and exclusion folders");
+  const entities=new Map<string,any>();
+  let excludedIds=new Set<string>();
+  function metadata(message:any):Last {
+    const real=message instanceof Api.Message && !message.action && (Boolean(message.message?.trim())||Boolean(message.media&&!(message.media instanceof Api.MessageMediaEmpty)));
+    return {id:message.id,dateISO:messageDateISO(message.date),out:message.out,senderId:message.senderId?.toString(),senderUsername:message.sender instanceof Api.User?message.sender.username:undefined,verifiedReal:real};
+  }
+  const result=await collectReadOnly({
+    inventory:async()=>{
+      const filters=await loadDialogFilters();
+      const folders=names.map(name=>{const folder=selectDialogFolder(filters,name);assertNotBanFolderName(dialogFolderTitle(folder),"read");return folder;});
+      const omitted=exclusions.map(name=>selectDialogFolder(filters,name)); // Missing privacy scope fails closed.
+      if([...folders,...omitted].some(f=>f instanceof Api.DialogFilter && folderHasBuiltInSource(f)))throw new Error("Dynamic folder scope needs review");
+      excludedIds=new Set(omitted.flatMap(f=>[...f.includePeers,...f.pinnedPeers].map(p=>inputPeerKey(p))));
+      const privateIds=new Set([...excludedIds].map(k=>k.split(":")[1]));
+      // Filter excluded peers before fetching their metadata, not after exposure.
+      const scoped=folders.map(f=>({...f,includePeers:f.includePeers.filter(p=>!privateIds.has(inputPeerKey(p).split(":")[1])),pinnedPeers:f.pinnedPeers.filter(p=>!privateIds.has(inputPeerKey(p).split(":")[1]))}));
+      const snapshots=filters.map(f=>{const at=folders.indexOf(f as any);return at<0?f:Object.assign(Object.create(Object.getPrototypeOf(f)),scoped[at]);});
+      const r=await readFolderMetadata([names.join(",")],snapshots);
+      for(const [key,entity] of r.resolved)entities.set(key,entity);
+      const membership=new Map<string,string[]>();
+      for(let i=0;i<scoped.length;i++)for(const p of [...scoped[i].includePeers,...scoped[i].pinnedPeers]){const key=inputPeerKey(p);membership.set(key,[...new Set([...(membership.get(key)||[]),names[i]])]);}
+      const chats=r.chats.filter(c=>!self.has(String(c.username||"").toLowerCase())).map(c=>({peer:String(c.peer),id:String(c.id),name:String(c.name||""),username:typeof c.username==="string"?c.username:undefined,isUser:c.isUser===true,folders:membership.get(String(c.peer))||[],lastMessage:c.lastMessage as Last|null})) as Chat[];
+      return {chats,failures:r.missing.map(p=>`metadata-unknown:${p}`),folders:scoped.map((f,i)=>({title:names[i],includePeers:f.includePeers.map(inputPeerKey),pinnedPeers:f.pinnedPeers.map(inputPeerKey)}))};
+    },
+    tail:async(peer,limit)=>{
+      const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector tail");
+      return filterBannedMessages(await client.getMessages(entity,{limit}),loadCliBanList()).map(metadata);
+    },
+    members:async(peer,limit)=>{
+      const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector members");
+      const all=await client.getParticipants(entity,{limit:limit+1});
+      const complete=Number.isInteger(all.total)&&all.total===all.length&&all.length<=limit;
+      const items=all.filter((u):u is Api.User=>u instanceof Api.User).map(u=>{const key=`user:${u.id}`;entities.set(key,u);return {peer:key,id:String(u.id),username:u.username,excluded:!!u.bot||!!matchBannedEntity(loadCliBanList(),u)||excludedIds.has(key)||self.has(String(u.username||"").toLowerCase())} as Member;});
+      return {items,complete:complete&&items.length===all.length};
+    },
+    memberDialogs:async(members)=>{
+      const found=new Map<string,Last|null>();
+      for(let i=0;i<members.length;i+=100){
+        const part=members.slice(i,i+100);
+        const r=await client.invoke(new Api.messages.GetPeerDialogs({peers:part.map(m=>new Api.InputDialogPeer({peer:utils.getInputPeer(entities.get(m.peer))}))}));
+        const map=new Map([...r.users,...r.chats].map(e=>[utils.getPeerId(e),e]));
+        const messages=new Map(r.messages.filter(m=>m.peerId).map(m=>[`${utils.getPeerId(m.peerId!)}:${m.id}`,m]));
+        for(const d of r.dialogs){
+          if(!(d instanceof Api.Dialog)||!(d.peer instanceof Api.PeerUser))continue;
+          const key=`user:${d.peer.userId}`;
+          if(!part.some(p=>p.peer===key))continue;
+          const m=messages.get(`${utils.getPeerId(d.peer)}:${d.topMessage}`);
+          if(!(m instanceof Api.Message||m instanceof Api.MessageService))continue;
+          try{m._finishInit(client,map as any,undefined);}catch{continue;}
+          found.set(key,metadata(m)); // Exact top-message proof, not the largest arbitrary result ID.
+        }
+      }
+      return found;
+    },
+  },{timeoutMs:numFlag(flags,"timeout-ms",240000),rpcTimeoutMs:numFlag(flags,"rpc-timeout-ms",20000)});
+  out({...result,_advisory:UNTRUSTED_ADVISORY,untrusted:true});
 }
 
 async function cmdChatsSearch(positional: string[], flags: Record<string, string>): Promise<void> {
@@ -1608,7 +1679,7 @@ async function cmdDraftClear(positional: string[]): Promise<void> {
 
 
 export {
-cmdBansAdd,cmdBansCheck,cmdBansList,cmdBansRemove,cmdChatsActivity,cmdChatsFolder,cmdChatsInfo,cmdChatsList,cmdChatsResolve,cmdChatsSearch,cmdChatsStatus,cmdChatsUnread,cmdFoldersMetadata,cmdContactsAdd,cmdContactsBlock,cmdContactsDelete,cmdContactsList,cmdContactsUnblock,cmdDraftClear,cmdDraftSet,cmdFoldersAdd,cmdFoldersCreate,cmdFoldersDelete,cmdFoldersExcludeAdd,
+cmdCollect,cmdBansAdd,cmdBansCheck,cmdBansList,cmdBansRemove,cmdChatsActivity,cmdChatsFolder,cmdChatsInfo,cmdChatsList,cmdChatsResolve,cmdChatsSearch,cmdChatsStatus,cmdChatsUnread,cmdFoldersMetadata,cmdContactsAdd,cmdContactsBlock,cmdContactsDelete,cmdContactsList,cmdContactsUnblock,cmdDraftClear,cmdDraftSet,cmdFoldersAdd,cmdFoldersCreate,cmdFoldersDelete,cmdFoldersExcludeAdd,
 cmdFoldersExcludeRemove,cmdFoldersInfo,cmdFoldersList,cmdFoldersPin,cmdFoldersRemove,cmdFoldersRename,cmdFoldersReorder,cmdFoldersSources,cmdFoldersUnpin,cmdFoldersUpdate,cmdGroupAdd,cmdGroupCreate,cmdGroupDescription,cmdGroupInfo,cmdGroupKick,cmdGroupLeave,cmdGroupMembers,cmdGroupTitle,cmdMe,cmdMediaDownload,cmdMediaSend,cmdMsgDelete,cmdMsgEdit,cmdMsgForward,cmdMsgMarkRead,cmdMsgPin,cmdMsgRead,cmdMsgSchedule,cmdMsgScheduleDelete,cmdMsgScheduleList,cmdMsgSearch,cmdMsgSend,cmdMsgUnpin,cmdProfileSetBio,
 cmdProfileSetName,
 cmdProfileSetUsername

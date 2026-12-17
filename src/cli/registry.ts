@@ -3,6 +3,7 @@ import { associations, attioDoctorCommand, discover, identities, syncAttioFolder
 import { UNTRUSTED_ADVISORY } from "../shared/guard";
 import { installProxyFromEnv } from "../shared/proxy";
 import {
+  cmdCollect,
   cmdBansAdd,
   cmdBansCheck,
   cmdBansList,
@@ -74,6 +75,18 @@ import {
 } from "./runtime";
 
 // ── incur CLI ───────────────────────────────────────────────────
+
+const collect = Cli.create("collect", {
+  description: "Read scoped folders, real-message metadata and member DMs through one connection; no writes or message bodies",
+  options: z.object({
+    folders: z.string().describe("Comma-separated exact static folder names"),
+    excludeFolders: z.string().describe("Required privacy exclusion folder names"),
+    excludeUsers: z.string().default("").describe("Trusted policy self/team/excluded usernames"),
+    timeoutMs: z.number().default(240000).describe("Total budget, at most 240000ms"),
+    rpcTimeoutMs: z.number().default(20000).describe("Per-operation budget, at most 20000ms; timeout aborts collection"),
+  }),
+  run: (c) => runTelegram(() => cmdCollect(commandFlags({folders:c.options.folders,"exclude-folders":c.options.excludeFolders,"exclude-users":c.options.excludeUsers,"timeout-ms":c.options.timeoutMs,"rpc-timeout-ms":c.options.rpcTimeoutMs}))),
+});
 
 const chats = Cli.create("chats", { description: "Inspect Telegram chats and folders" })
   .command("list", {
@@ -630,6 +643,7 @@ const cli = Cli.create("tellatio", {
     run: () => runTelegram(cmdMe),
   })
   .command("doctor", attioDoctorCommand)
+  .command(collect)
   .command(chats)
   .command(folders)
   .command(discover)

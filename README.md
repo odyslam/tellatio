@@ -35,6 +35,20 @@ pnpm tellatio msg search <chat> "meeting"
 
 Use a username, phone number, or numeric ID for `<chat>`. Use `--format json` for scripts and `<command> --help` for options.
 
+### Bounded read-only collection
+
+```bash
+pnpm tellatio collect --folders "BD Hot,BD Pipeline" --exclude-folders "FRENS,Life" --format json
+```
+
+One connection batches exact folder peers and member DMs. Only message metadata
+leaves the command; unknown peers, incomplete members, service-only histories,
+caps and timeouts remain `partial`, never "inactive". Required exclusion folders
+must exist. Defaults cap 500 chats, 40 groups, 200 member DMs and 4 minutes; lower
+budgets with `--timeout-ms` / `--rpc-timeout-ms`. A timeout aborts collection and
+disconnects instead of starting another RPC. This does not install or switch a
+scheduler. Numeric resolver collisions require `user:`, `chat:` or `channel:`.
+
 ### Folders
 
 ```bash
