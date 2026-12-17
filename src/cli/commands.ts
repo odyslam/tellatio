@@ -261,7 +261,8 @@ async function cmdCollect(flags: Record<string,string>): Promise<void> {
       signal.throwIfAborted();
       const entity=entities.get(peer);if(!entity)throw new Error("Exact entity unavailable");assertEntityAllowed(entity,"read collector members");
       const all=await client.getParticipants(entity,{limit:limit+1});
-      const complete=Number.isInteger(all.total)&&all.total===all.length&&all.length<=limit;
+      // The SDK maps forbidden/hidden member lists to [] with total=0.
+      const complete=all.length>0&&Number.isInteger(all.total)&&all.total===all.length&&all.length<=limit;
       const items=all.filter((u):u is Api.User=>u instanceof Api.User).map(u=>{const key=`user:${u.id}`;entities.set(key,u);return {peer:key,id:String(u.id),username:u.username,excluded:!!u.bot||excludedName([u.firstName,u.lastName].filter(Boolean).join(" "))||!!matchBannedEntity(loadCliBanList(),u)||excludedIds.has(key)||self.has(String(u.username||"").toLowerCase())} as Member;});
       return {items,complete:complete&&items.length===all.length};
     },
