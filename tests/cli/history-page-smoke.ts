@@ -30,6 +30,7 @@ async function main() {
   const runtime = await import("../../src/cli/runtime");
   const { cmdMsgRead } = await import("../../src/cli/commands");
   const calls: string[] = [];
+  let folderFixture=false;
   TelegramClient.prototype.connect = async () => true;
   TelegramClient.prototype.disconnect = async () => {};
   TelegramClient.prototype.getEntity = (async () => new Api.Channel({id:BigInt(42) as any,title:"Synthetic",photo:new Api.ChatPhotoEmpty(),date:1,megagroup:true})) as unknown as typeof TelegramClient.prototype.getEntity;
@@ -37,10 +38,10 @@ async function main() {
   TelegramClient.prototype.getMessages = async () => { throw new Error("coverage must not use the filtering iterator"); };
   TelegramClient.prototype.invoke = (async (rpc: any) => {
     calls.push(rpc.className);
-    if (rpc instanceof Api.messages.GetDialogFilters) return new Api.messages.DialogFilters({filters:[]});
+    if (rpc instanceof Api.messages.GetDialogFilters) return new Api.messages.DialogFilters({filters:folderFixture?[new Api.DialogFilter({id:2,title:new Api.TextWithEntities({text:"-Approved",entities:[]}),pinnedPeers:[],includePeers:[peer],excludePeers:[]})]:[]});
     assert(rpc instanceof Api.messages.GetHistory);
     assert.equal(rpc.offsetId, 0); assert.equal(rpc.limit, 2);
-    const m = new Api.Message({id:9,date:172800,peerId:new Api.PeerChannel({channelId:BigInt(42) as any}),fromId:new Api.PeerUser({userId:BigInt(77) as any}),message:"Synthetic source text"});
+    const m = new Api.Message({id:9,date:172800,peerId:new Api.PeerChannel({channelId:BigInt(42) as any}),fromId:new Api.PeerUser({userId:BigInt(77) as any}),message:"Synthetic source text",media:new Api.MessageMediaWebPage({webpage:new Api.WebPageEmpty({id:BigInt(88) as any})})});
     return new Api.messages.Messages({messages:[m],chats:[],users:[new Api.User({id:BigInt(77) as any,username:"blocked_fixture"})]});
   }) as typeof TelegramClient.prototype.invoke;
   for (const key of ["TELEGRAM_API_ID_FILE","TELEGRAM_API_HASH_FILE","TELEGRAM_SESSION_FILE"]) delete process.env[key];
@@ -51,9 +52,26 @@ async function main() {
   const actual: any = await runtime.runTelegram(()=>cmdMsgRead(["-10042"],{limit:"2","offset-id":"0",coverage:"true"}));
   assert.equal(actual.coverage.peer,"-10042"); assert.equal(actual.messages[0].out,false);
   assert.equal(actual.messages[0].text,"Synthetic source text");
+  assert.deepEqual(actual.messages[0].mediaEvidence,{format:1,kind:"link_empty",id:"88",url:""});
   process.env.TELLATIO_BANNED_USERS = "@blocked_fixture";
   const banned: any = await runtime.runTelegram(()=>cmdMsgRead(["-10042"],{limit:"2",coverage:"true"}));
   assert.equal(banned.coverage.filtered_count,1); assert.deepEqual(banned.messages,[]);
+  process.env.TELLATIO_BANNED_USERS = "";
+  const { cliForDaemon } = await import("../../src/cli/registry");
+  let stdout="",exitCode=0;
+  await cliForDaemon().serve(["msg","read","--limit","2","--offsetId","0","--coverage","--format","json","--peer=-10042"],{stdout:s=>{stdout+=s;},exit:code=>{exitCode=code;},env:process.env});
+  assert.equal(exitCode,0,stdout);
+  const served=JSON.parse(stdout);
+  assert.equal(served.coverage.peer,"-10042");
+  assert.deepEqual(served.messages[0].mediaEvidence,{format:1,kind:"link_empty",id:"88",url:""});
+  folderFixture=true;stdout="";exitCode=0;
+  await cliForDaemon().serve(["chats","folder","--format","json","--folder=-Approved"],{stdout:s=>{stdout+=s;},exit:c=>{exitCode=c;},env:process.env});
+  assert.equal(exitCode,0,stdout);assert.equal(JSON.parse(stdout)[0].id,"42");folderFixture=false;
+  for(const args of [["msg","read"],["msg","read","other","--peer=-10042"],["msg","read","--peer="],["chats","folder"],["chats","folder","other","--folder=Approved"]]) {
+    const before=calls.length;let code=0;
+    await cliForDaemon().serve([...args,"--format","json"],{stdout:()=>{},exit:c=>{code=c;},env:process.env});
+    assert.notEqual(code,0);assert.equal(calls.length,before);
+  }
   assert(calls.every(c=>["messages.GetHistory","messages.GetDialogFilters"].includes(c)));
   for (const flags of ([{since:"yesterday"},{date:"yesterday"},{until:"today"},{"min-id":"1"}] as Record<string,string>[])) {
     const before=calls.length;

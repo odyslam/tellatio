@@ -74,6 +74,13 @@ import {
   runTelegramWrite
 } from "./runtime";
 
+function readArgument(positional: string | undefined, option: string | undefined, flag: string): string {
+  if ((positional === undefined) === (option === undefined)) throw new Error(`Provide exactly one positional argument or --${flag}`);
+  const value = positional ?? option!;
+  if (!value.trim()) throw new Error(`The ${flag} argument must not be empty`);
+  return value;
+}
+
 // ── incur CLI ───────────────────────────────────────────────────
 
 const collect = Cli.create("collect", {
@@ -130,8 +137,12 @@ const chats = Cli.create("chats", { description: "Inspect Telegram chats and fol
   })
   .command("folder", {
     description: "List chats in a Telegram folder",
-    args: z.object({ name: z.string().describe("Folder name") }),
-    run: (c) => runTelegram(() => cmdChatsFolder([c.args.name])),
+    args: z.object({ name: z.string().optional().describe("Folder name") }),
+    options: z.object({ folder: z.string().optional().describe("Explicit folder name, including names beginning with a dash") }),
+    run: (c) => {
+      const name = readArgument(c.args.name, c.options.folder, "folder");
+      return runTelegram(() => cmdChatsFolder([name]));
+    },
   })
   .command("unread", {
     description: "List chats with unread messages",
@@ -355,8 +366,9 @@ const bans = Cli.create("bans", { description: "Manage the Telegram folder-backe
 const msg = Cli.create("msg", { description: "Read and manage Telegram messages" })
   .command("read", {
     description: "Read messages from a chat",
-    args: z.object({ chat: z.string().describe("Username, phone, or numeric chat ID") }),
+    args: z.object({ chat: z.string().optional().describe("Username, phone, or numeric chat ID") }),
     options: z.object({
+      peer: z.string().optional().describe("Explicit peer; use --peer=-100123 for a marked negative chat ID"),
       limit: z.number().default(50).describe("Maximum messages to return"),
       since: z.string().optional().describe("Lower time bound: today, yesterday, Nd, Nh, Nm, or YYYY-MM-DD"),
       until: z.string().optional().describe("Upper time bound: today, yesterday, Nd, Nh, Nm, or YYYY-MM-DD"),
@@ -365,15 +377,18 @@ const msg = Cli.create("msg", { description: "Read and manage Telegram messages"
       minId: z.number().default(0).describe("Minimum message ID"),
       coverage: z.boolean().default(false).describe("Attest one raw history page (limit 1..100, no date/minimum-ID filters); short pages are not exhaustion"),
     }),
-    run: (c) => runTelegram(() => cmdMsgRead([c.args.chat], commandFlags({
-      limit: c.options.limit,
-      since: c.options.since,
-      until: c.options.until,
-      date: c.options.date,
-      "offset-id": c.options.offsetId,
-      "min-id": c.options.minId,
-      coverage: c.options.coverage,
-    }))),
+    run: (c) => {
+      const chat = readArgument(c.args.chat, c.options.peer, "peer");
+      return runTelegram(() => cmdMsgRead([chat], commandFlags({
+        limit: c.options.limit,
+        since: c.options.since,
+        until: c.options.until,
+        date: c.options.date,
+        "offset-id": c.options.offsetId,
+        "min-id": c.options.minId,
+        coverage: c.options.coverage,
+      })));
+    },
   })
   .command("send", {
     description: "Send a message",

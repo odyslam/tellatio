@@ -18,7 +18,7 @@
     "login:telegram:qr": "node scripts/telegram-login.js --qr",
     "tellatio": "bin/tellatio",
     "test:readonly": "node tests/cli/readonly-mcp-smoke.js",
-    "test:cli": "ts-node tests/cli/collector-members-smoke.ts && ts-node tests/cli/collector-ban-index-smoke.ts && ts-node tests/cli/collector-efficiency-smoke.ts && ts-node tests/cli/collector-deadline-smoke.ts && ts-node tests/cli/collector-smoke.ts && ts-node tests/cli/peer-index-smoke.ts && ts-node tests/shared/guard-smoke.ts && ts-node tests/shared/secret-smoke.ts && ts-node tests/cli/folders-smoke.ts && ts-node tests/cli/cli-security-smoke.ts && ts-node tests/cli/history-page-smoke.ts",
+    "test:cli": "ts-node tests/cli/collector-members-smoke.ts && ts-node tests/cli/collector-ban-index-smoke.ts && ts-node tests/cli/collector-efficiency-smoke.ts && ts-node tests/cli/collector-deadline-smoke.ts && ts-node tests/cli/collector-smoke.ts && ts-node tests/cli/peer-index-smoke.ts && ts-node tests/shared/guard-smoke.ts && ts-node tests/shared/secret-smoke.ts && ts-node tests/cli/folders-smoke.ts && ts-node tests/cli/cli-security-smoke.ts && ts-node tests/cli/history-page-smoke.ts && ts-node tests/cli/history-content-smoke.ts",
     "test:attio": "ts-node tests/attio/cli-logic-smoke.ts && ts-node tests/attio/identity-security-smoke.ts && ts-node tests/attio/association-security-smoke.ts && ts-node tests/integration/security-smoke.ts && ts-node tests/integration/transport-security-smoke.ts",
     "attio:setup": "ts-node scripts/attio-setup.ts"
   },

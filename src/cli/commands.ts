@@ -1,5 +1,6 @@
 import { Api, utils } from "telegram";
 import { historyPage, historyRequest } from "./history-page";
+import { historyMedia } from "./history-content";
 import { CustomFile } from "telegram/client/uploads";
 import { matchBannedIdentifier } from "../shared/bans";
 import { sanitizeUntrusted, UNTRUSTED_ADVISORY } from "../shared/guard";
@@ -1136,7 +1137,7 @@ async function cmdMsgRead(positional: string[], flags: Record<string, string>): 
     const page = historyPage(request, response, m => {
       m._finishInit(client, entities, request.peer);
       return !isMessageFromBannedUser(m as Api.Message, banList);
-    }, m => ({ ...serializeMessage(m as Api.Message), out: m.out === true }));
+    }, m => ({ ...serializeMessage(m as Api.Message), out: m.out === true, mediaEvidence: historyMedia(m.media) }));
     out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, ...page });
     return;
   }
