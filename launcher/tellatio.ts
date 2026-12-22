@@ -217,8 +217,10 @@ async function viaDaemon(args: string[]): Promise<boolean> {
   const res = await daemonRequest({ op: "call", args }, 600_000);
   if (!res) { daemonSkipReason = "daemon did not answer"; return false; }
   if (res["denied"] || res["unsupported"]) { daemonSkipReason = String(res["error"]); return false; }
-  process.stdout.write(String(res["stdout"] ?? ""));
-  process.exit(typeof res["exitCode"] === "number" ? res["exitCode"] : res["ok"] ? 0 : 1);
+  const code = typeof res["exitCode"] === "number" ? res["exitCode"] : res["ok"] ? 0 : 1;
+  // A write to a pipe is asynchronous: exiting before it drains truncates the reply at the pipe buffer (64 KiB).
+  await new Promise<void>((done) => process.stdout.write(String(res["stdout"] ?? ""), () => done()));
+  process.exit(code);
 }
 
 // ---------- install (explicit re-baseline) ----------
