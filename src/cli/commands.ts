@@ -1,4 +1,5 @@
 import { Api, utils } from "telegram";
+import { historyPage, historyRequest } from "./history-page";
 import { CustomFile } from "telegram/client/uploads";
 import { matchBannedIdentifier } from "../shared/bans";
 import { sanitizeUntrusted, UNTRUSTED_ADVISORY } from "../shared/guard";
@@ -1104,6 +1105,7 @@ async function cmdMsgRead(positional: string[], flags: Record<string, string>): 
   const chatId = positional[0];
   if (!chatId) die("Usage: tellatio msg read <chat> [--limit N] [--since X] [--until X] [--date X]");
 
+  if (flagEnabled(flags, "coverage") && (flags["since"] || flags["until"] || flags["date"] || Number(flags["min-id"] ?? 0) !== 0)) die("Coverage pages cannot use date or minimum-ID filters");
   let limit = numFlag(flags, "limit", 50);
   const offsetId = numFlag(flags, "offset-id", 0);
   const minId = numFlag(flags, "min-id", 0);
@@ -1124,6 +1126,20 @@ async function cmdMsgRead(positional: string[], flags: Record<string, string>): 
   const entity = await resolveEntity(chatId);
   assertEntityAllowed(entity, "read messages from");
   const banList = loadCliBanList();
+  if (flagEnabled(flags, "coverage")) {
+    const request = historyRequest(await client.getInputEntity(entity), Number(flags["limit"] ?? 50), Number(flags["offset-id"] ?? 0));
+    const response = await client.invoke(request);
+    const entities = new Map<string, Api.TypeUser | Api.TypeChat>();
+    if (!(response instanceof Api.messages.MessagesNotModified)) {
+      for (const item of [...response.users, ...response.chats]) entities.set(utils.getPeerId(item), item);
+    }
+    const page = historyPage(request, response, m => {
+      m._finishInit(client, entities, request.peer);
+      return !isMessageFromBannedUser(m as Api.Message, banList);
+    }, m => ({ ...serializeMessage(m as Api.Message), out: m.out === true }));
+    out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, ...page });
+    return;
+  }
   let messages = await client.getMessages(entity, { limit, offsetId, minId });
 
   // Apply time filters

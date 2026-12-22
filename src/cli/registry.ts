@@ -363,6 +363,7 @@ const msg = Cli.create("msg", { description: "Read and manage Telegram messages"
       date: z.string().optional().describe("Exact day shorthand for since and until"),
       offsetId: z.number().default(0).describe("Telegram offset message ID"),
       minId: z.number().default(0).describe("Minimum message ID"),
+      coverage: z.boolean().default(false).describe("Attest one raw history page (limit 1..100, no date/minimum-ID filters); short pages are not exhaustion"),
     }),
     run: (c) => runTelegram(() => cmdMsgRead([c.args.chat], commandFlags({
       limit: c.options.limit,
@@ -371,6 +372,7 @@ const msg = Cli.create("msg", { description: "Read and manage Telegram messages"
       date: c.options.date,
       "offset-id": c.options.offsetId,
       "min-id": c.options.minId,
+      coverage: c.options.coverage,
     }))),
   })
   .command("send", {
