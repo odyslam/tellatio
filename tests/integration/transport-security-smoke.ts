@@ -105,19 +105,11 @@ function fakeFetch(fn: (url: string, options: RequestInit) => Response | Promise
   }
 
   attio.initAttio("fixture-token");
-  fakeFetch(url => {
-    if (!url.includes("?")) return new Response('{"data":{"id":{"note_id":"note-fixture"}}}');
-    const parsed = new URL(url);
-    assert.equal(parsed.searchParams.get("parent_object"), "people");
-    assert.equal(parsed.searchParams.get("parent_record_id"), "safe-id");
-    return new Response('{"data":[]}');
-  });
-  await attio.upsertNote("safe-id", "title", "content");
-  calls = 0;
-  await assert.rejects(attio.upsertNote("safe-id", "title", "x".repeat(MAX_ATTIO_BYTES)), /size limit/);
-  await assert.rejects(attio.upsertNote("../other", "title", "content"), /identifier/);
+  fakeFetch(() => new Response('{"data":[]}'));
+  // Unsafe path segments are rejected before any request is sent.
+  await assert.rejects(attio.getPersonSummary("../other"), /identifier/);
   await assert.rejects(attio.listTelegramAssociations("people/../companies"), /identifier/);
-  assert.equal(calls, 0); // Particularly: no deletion before replacement-size checks.
+  assert.equal(calls, 0);
 })().catch(err => { console.error(err); process.exitCode = 1; }).finally(async () => {
   globalThis.fetch = originalFetch;
   AbortSignal.timeout = originalTimeout;

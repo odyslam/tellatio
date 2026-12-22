@@ -668,3 +668,10 @@ export function serveCli(): void {
   installProxyFromEnv();
   cli.serve();
 }
+
+/** The CLI for in-process use by the local daemon (src/daemon/server.ts). */
+export function cliForDaemon(): typeof cli {
+  loadEnv();
+  installProxyFromEnv();
+  return cli;
+}

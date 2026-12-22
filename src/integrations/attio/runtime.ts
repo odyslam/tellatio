@@ -1,7 +1,6 @@
 import * as attio from "./client";
 import { normalizeAssociationName } from "./association";
-import { openState, type StateStore, type RunState } from "../../sync/state";
-import { runLocal, requireEnv, connect, disconnect, refreshActiveBanList, dataDirFromEnv } from "../../cli/runtime";
+import { runLocal, requireEnv, connect, disconnect, refreshActiveBanList } from "../../cli/runtime";
 
 async function runAttio(operation: () => Promise<void>): Promise<unknown> {
   return runLocal(async () => {
@@ -21,23 +20,6 @@ async function runTelegramAndAttio(operation: () => Promise<void>): Promise<unkn
       await disconnect();
     }
   });
-}
-
-function openLocalState(): { dataDir: string; store: StateStore } {
-  const dataDir = dataDirFromEnv();
-  return { dataDir, store: openState(dataDir) };
-}
-
-function recordRunState(name: string, run: RunState): void {
-  let store: StateStore | undefined;
-  try {
-    store = openLocalState().store;
-    store.setRunState(name, run);
-  } catch {
-    // Run metadata is useful for doctor, but should not make the primary command fail.
-  } finally {
-    store?.close();
-  }
 }
 
 function compactText(value: string): string {
@@ -61,4 +43,4 @@ function uniqueStrings(values: Array<string | undefined>): string[] {
 }
 
 
-export { runAttio, runTelegramAndAttio, openLocalState, recordRunState, compactText, uniqueStrings };
+export { runAttio, runTelegramAndAttio, compactText, uniqueStrings };

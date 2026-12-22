@@ -20,7 +20,7 @@ import * as attio from "./client";
 import { identityDisplayName, identityUsername, type TelegramIdentity, type TelegramIdentityInput } from "./identity";
 import { cmdFoldersAdd } from "../../cli/commands";
 import { parseTimeFilter } from "../../cli/time";
-import { compactText, recordRunState, uniqueStrings } from "./runtime";
+import { compactText, uniqueStrings } from "./runtime";
 
 interface KnownCompany {
   recordId?: string;
@@ -826,19 +826,6 @@ async function cmdAssociationsReconcile(flags: Record<string, string>): Promise<
     if (!isDryRun) await attio.upsertTelegramAssociation(objectSlug, association);
   }
 
-  const counts = {
-    approved: result.approved.length,
-    needsReview: result.needsReview.length,
-    skippedApproved: result.skippedApproved.length,
-    ignored: result.ignored.length,
-    wouldUpsert: result.wouldUpsert.length,
-  };
-  recordRunState("associationsReconcile", {
-    status: isDryRun ? "dry_run" : "success",
-    finishedAt: new Date().toISOString(),
-    counts,
-  });
-
   out({
     dryRun: isDryRun || undefined,
     counts: {
@@ -1074,11 +1061,6 @@ async function cmdIdentitiesReconcile(flags: Record<string, string>): Promise<vo
     approved: result.approved.length,
     needsReview: result.needsReview.length,
   };
-  recordRunState("identitiesReconcile", {
-    status: isDryRun ? "dry_run" : "success",
-    finishedAt: new Date().toISOString(),
-    counts,
-  });
 
   out({
     dryRun: isDryRun || undefined,

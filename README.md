@@ -74,6 +74,45 @@ TELLATIO_ALLOW_WRITES=1 pnpm tellatio folders create "Work" --chats "@alice,@bob
 
 Telegram content is untrusted data. The write guard is **not a sandbox**; see [security and read-only MCP](SECURITY.md) before granting agent access.
 
+## Local daemon (macOS)
+
+Each `tellatio` run unlocks the Telegram secrets through 1Password, so unattended
+jobs used to die on a prompt nobody approved ("authorization timeout"). The daemon
+is tellatio itself, started once under 1Password; it then runs read commands
+in-process, so 1Password asks once per daemon start, not per command.
+
+```sh
+tellatio daemon start     # one 1Password approval; prints status JSON
+tellatio daemon status    # {"up":true,"owner":"Runner","allowed":true,...}
+tellatio daemon stop
+```
+
+Reads listed in [`src/daemon/served-commands.json`](src/daemon/served-commands.json)
+go through the daemon automatically (it is started on first use). Output is the
+same as a direct run. Everything else, and `TELLATIO_DAEMON=0`, runs directly.
+Unattended jobs set `TELLATIO_DAEMON_ONLY=1` to fail fast instead of prompting.
+The daemon runs nothing that sends, edits, deletes or changes folders.
+
+**Only the app run that started it may use it.** The daemon binds to its macOS
+*responsible app* (Runner, the terminal running Codex, ...), the same attribution
+1Password uses for "Allow <app>". That app must be running, with a valid signature
+and a Team ID. For every connection the kernel gives the caller's PID, and the
+daemon serves it only if the caller belongs to that same app instance. Other
+processes under your account get `status` only. The daemon stops when its owner
+quits. launchd agents can't own it, and 1Password won't unlock for them anyway.
+
+- Code: [`src/daemon/`](src/daemon) (server + macOS kernel identity via `bun:ffi`).
+  Socket `~/.local/state/tellatio/daemon.sock` (dir 0700, socket 0600). Log
+  `~/Library/Logs/tellatio-daemon.log`.
+- Launcher: [`launcher/tellatio.ts`](launcher/tellatio.ts), installed as
+  `~/.local/bin/tellatio`. Before unlocking anything (a direct run or a daemon
+  start) it checks a private integrity manifest of `src/`, `node_modules/`,
+  package files, the 1Password template and `op`/`bun`. Re-baseline only after
+  reviewing the diff: `bun launcher/tellatio.ts install --i-reviewed-the-diff`.
+
+Limits: code that the owner app itself runs passes, as with 1Password. Reading
+process memory needs admin rights or developer tools.
+
 ## Development
 
 CLI code is in `src/cli/`; shared helpers are in `src/shared/`.
@@ -88,4 +127,4 @@ pnpm start --help     # Built CLI
 
 `pnpm test` runs CLI and integration suites. Read-only MCP validation is separate; see [its known limitation](SECURITY.md#validation).
 
-[Optional Attio integration and sync worker](docs/sync/README.md) · MIT
+Attio CLI integration: see [SECURITY.md](SECURITY.md#attio-integration) · MIT

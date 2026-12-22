@@ -50,16 +50,11 @@ globalThis.fetch = (async (url: any, options: RequestInit) => {
     assert.equal(reconciled.identity.status, "needs_review");
     assert.equal(reconciled.identity.targetRecordId, "");
     assert.ok(!mutations.some(m => m.includes("/people/")));
-    mutations = [];
-    assert.equal(await attio.resolveOrCreatePerson(input, { autoCreate: true }), null);
-    assert.ok(!mutations.some(m => m.includes("/people/")));
   }
   reset(); stable = [person("stable-match")];
   assert.equal((await attio.resolvePersonIdentity(input)).record?.recordId, "stable-match");
   reset(); stable = [person("one"), person("two")]; hints = [person("one")];
   assert.equal((await attio.resolvePersonIdentity(input)).status, "ambiguous");
-  assert.equal(await attio.findPerson(undefined, undefined, "123"), null);
-  assert.equal(await attio.resolveOrCreatePerson(input, { autoCreate: true }), null);
   assert.ok(!mutations.some(m => m.includes("/people/")));
 
   reset(); identities = [identity("approved")]; target = person("trusted");
@@ -67,14 +62,10 @@ globalThis.fetch = (async (url: any, options: RequestInit) => {
   reset(); identities = [identity("ignored")]; stable = [person("fallback")];
   const ignored = await attio.reconcileTelegramIdentity("telegram_identities", input);
   assert.equal(ignored.resolution.status, "blocked"); assert.equal(ignored.identity.status, "ignored");
-  assert.equal(await attio.resolveOrCreatePerson(input, { autoCreate: true }), null);
-  assert.equal(mutations.length, 0);
-  await assert.rejects(attio.findOrCreatePerson(input), /review/);
   assert.equal(mutations.length, 0);
   reset(); identities = [identity("approved")]; stable = [person("fallback")];
   const broken = await attio.reconcileTelegramIdentity("telegram_identities", input);
   assert.equal(broken.resolution.status, "blocked"); assert.equal(broken.identity.status, "needs_review");
-  assert.equal(await attio.resolveOrCreatePerson(input, { autoCreate: true }), null);
   assert.equal(mutations.length, 0);
   reset(); identities = [identity("approved"), identity("ignored")];
   await assert.rejects(attio.resolvePersonIdentity(input), /Duplicate/);
@@ -83,15 +74,8 @@ globalThis.fetch = (async (url: any, options: RequestInit) => {
   reset(); identities = [identity("approved")]; identities[0].values.telegram_user_id = [{ value: "456" }];
   await assert.rejects(attio.resolvePersonIdentity(input), /ID mismatch/);
   reset();
-  assert.equal(await attio.resolveOrCreatePerson({ firstName: "Spoofed" }, { autoCreate: true }), null);
-  assert.equal(queried.length, 0); assert.equal(mutations.length, 0);
-  assert.equal(await attio.findPerson("+123", "recycled"), null);
-  await assert.rejects(attio.findOrCreatePerson({ username: "recycled" }), /stable/);
   await assert.rejects(attio.resolvePersonIdentity({ telegramUserId: "../victim" }), /stable/);
-  reset();
-  assert.equal((await attio.resolveOrCreatePerson({ telegramUserId: "123" }, { autoCreate: true }))?.status, "created");
-  assert.equal(mutations.filter(m => m === "POST /v2/objects/people/records").length, 1);
-  console.log("identity-security-smoke: PASS (mutable profiles never auto-link, stable ID ambiguity, ignored/missing approval preservation, no ID fallback, bounded auto-create)");
+  console.log("identity-security-smoke: PASS (mutable profiles never auto-link, stable ID ambiguity, ignored/missing approval preservation, no ID fallback)");
 })().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => {
   globalThis.fetch = originalFetch;
   if (originalBase === undefined) delete process.env.ATTIO_API_BASE_URL;

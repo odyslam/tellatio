@@ -88,7 +88,7 @@ QR mode:
 
 function printSession(sessionString) {
   console.log("\nLogin complete!");
-  console.log("Session string (add as TELEGRAM_SESSION in .env or Railway):\n");
+  console.log("Session string (store as TELEGRAM_SESSION in the 1Password item or your local .env):\n");
   console.log(sessionString);
 }
 

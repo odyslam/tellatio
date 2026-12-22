@@ -11,13 +11,7 @@ import {
   out,
   requireEnv
 } from "../../cli/runtime";
-import { loadConfig } from "../../sync/config";
-import type { StateStore } from "../../sync/state";
 import * as attio from "./client";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { openLocalState } from "./runtime";
-const execFileAsync = promisify(execFile);
 
 // ── doctor ──────────────────────────────────────────────────────
 
@@ -34,44 +28,28 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const REQUIRED_ENV = ["TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_SESSION", "ATTIO_API_KEY"] as const;
+
+// Reports presence only (booleans), never values. A `<NAME>_FILE` secret path counts as present.
 function envPresence(): Record<string, boolean> {
-  return {
-    TELEGRAM_API_ID: Boolean(process.env["TELEGRAM_API_ID"]),
-    TELEGRAM_API_HASH: Boolean(process.env["TELEGRAM_API_HASH"]),
-    TELEGRAM_SESSION: Boolean(process.env["TELEGRAM_SESSION"]),
-    ATTIO_API_KEY: Boolean(process.env["ATTIO_API_KEY"]),
-    DATA_DIR: Boolean(process.env["DATA_DIR"]),
-  };
+  const presence: Record<string, boolean> = {};
+  for (const name of REQUIRED_ENV) {
+    presence[name] = Boolean(process.env[name] || process.env[`${name}_FILE`]);
+  }
+  return presence;
 }
 
 function envCheck(): DoctorCheck {
-  try {
-    const config = loadConfig();
-    return {
-      name: "env",
-      status: "pass",
-      detail: "required environment is present",
-      data: {
-        syncSource: config.syncSource,
-        folderName: config.folderName,
-        banFolderName: config.banFolderName,
-        associationObject: config.associationObjectSlug,
-        identityObject: config.identityObjectSlug,
-        folderFallbackEnabled: config.folderFallbackEnabled,
-        autoCreatePeople: config.autoCreatePeople,
-        syncIntervalSeconds: config.syncIntervalSeconds,
-        discoveryDialogLimit: config.discoveryDialogLimit,
-        dataDir: config.dataDir,
-      },
-    };
-  } catch (err) {
-    return {
-      name: "env",
-      status: "fail",
-      detail: errorMessage(err),
-      data: envPresence(),
-    };
-  }
+  const presence = envPresence();
+  const missing = REQUIRED_ENV.filter((name) => !presence[name]);
+  return {
+    name: "env",
+    status: missing.length > 0 ? "fail" : "pass",
+    detail: missing.length > 0
+      ? `missing required environment: ${missing.join(", ")}`
+      : "required environment is present",
+    data: presence,
+  };
 }
 
 async function telegramDoctorCheck(): Promise<DoctorCheck> {
@@ -191,108 +169,6 @@ async function attioDoctorCheck(limit: number): Promise<DoctorCheck> {
   }
 }
 
-function findRailwayTellatio(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== "object") return undefined;
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findRailwayTellatio(item);
-      if (found) return found;
-    }
-    return undefined;
-  }
-
-  const record = value as Record<string, unknown>;
-  const text = [
-    record.name,
-    record.serviceName,
-    record.service,
-    record.id,
-  ].filter((item): item is string => typeof item === "string").join(" ").toLowerCase();
-
-  if (text.includes("tellatio")) return record;
-
-  for (const child of Object.values(record)) {
-    const found = findRailwayTellatio(child);
-    if (found) return found;
-  }
-
-  return undefined;
-}
-
-async function railwayDoctorCheck(): Promise<DoctorCheck> {
-  try {
-    const { stdout } = await execFileAsync("railway", ["service", "status", "--all", "--json"], {
-      encoding: "utf8",
-      timeout: 10000,
-      maxBuffer: 1024 * 1024,
-    });
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stdout);
-    } catch {
-      return {
-        name: "railway",
-        status: "warn",
-        detail: "railway CLI returned non-JSON status output",
-        data: { output: stdout.slice(0, 1000) },
-      };
-    }
-
-    const tellatio = findRailwayTellatio(parsed);
-    return {
-      name: "railway",
-      status: tellatio ? "pass" : "warn",
-      detail: tellatio ? "found tellatio service in Railway status" : "railway status succeeded but no tellatio service was identified",
-      data: tellatio ? { service: tellatio } : { status: parsed as Record<string, unknown> },
-    };
-  } catch (err) {
-    return {
-      name: "railway",
-      status: "warn",
-      detail: `railway service status unavailable: ${errorMessage(err)}`,
-    };
-  }
-}
-
-function stateDoctorCheck(): DoctorCheck {
-  let store: StateStore | undefined;
-  try {
-    const local = openLocalState();
-    store = local.store;
-    const chatStates = store.getAllChatStates();
-    const latestChat = [...chatStates].sort(
-      (a, b) => b.lastSyncedDate.localeCompare(a.lastSyncedDate) || b.lastMessageId - a.lastMessageId,
-    )[0];
-    const migration = store.getMigrationInfo();
-
-    return {
-      name: "state",
-      status: migration.legacyJsonReappeared ? "warn" : "pass",
-      detail: migration.legacyJsonReappeared
-        ? "sync-state.json reappeared after migration — did the old build run? Its writes are ignored."
-        : "loaded local sync state",
-      data: {
-        dataDir: local.dataDir,
-        dbPath: migration.dbPath,
-        schemaVersion: migration.schemaVersion,
-        jsonMigrated: migration.jsonMigrated,
-        chatCount: chatStates.length,
-        latestChat,
-        runs: store.getAllRuns(),
-      },
-    };
-  } catch (err) {
-    return {
-      name: "state",
-      status: "warn",
-      detail: errorMessage(err),
-    };
-  } finally {
-    store?.close();
-  }
-}
-
 async function cmdDoctor(flags: Record<string, string>): Promise<void> {
   const checks: DoctorCheck[] = [envCheck()];
   const limit = numFlag(flags, "limit", 500);
@@ -308,14 +184,6 @@ async function cmdDoctor(flags: Record<string, string>): Promise<void> {
   } else {
     checks.push({ name: "attio", status: "skip" });
   }
-
-  if (!flagEnabled(flags, "skip-railway")) {
-    checks.push(await railwayDoctorCheck());
-  } else {
-    checks.push({ name: "railway", status: "skip" });
-  }
-
-  checks.push(stateDoctorCheck());
 
   const overall = checks.some((check) => check.status === "fail")
     ? "fail"

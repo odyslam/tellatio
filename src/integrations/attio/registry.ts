@@ -218,17 +218,15 @@ export const syncAttioFolderCommand = {
 const attioDoctorOptions = z.object({
   skipTelegram: z.boolean().default(false).describe("Skip Telegram session and folder checks"),
   skipAttio: z.boolean().default(false).describe("Skip Attio association and identity checks"),
-  skipRailway: z.boolean().default(false).describe("Skip Railway service status checks"),
   limit: z.number().default(500).describe("Maximum Attio records to inspect for counts and dead-target checks"),
 });
 
 export const attioDoctorCommand = {
-  description: "Check Telegram, Attio, Railway, and local sync state",
+  description: "Check Telegram and Attio connectivity",
   options: attioDoctorOptions,
   run: (c: { options: z.infer<typeof attioDoctorOptions> }) => runLocal(() => cmdDoctor(commandFlags({
     "skip-telegram": c.options.skipTelegram,
     "skip-attio": c.options.skipAttio,
-    "skip-railway": c.options.skipRailway,
     limit: c.options.limit,
   }))),
 };

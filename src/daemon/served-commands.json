@@ -1,0 +1,21 @@
+{
+  "comment": "Read-only commands the local daemon runs. Nothing that sends, edits, deletes or changes folders may be added here.",
+  "commands": [
+    "chats list",
+    "chats list-meta",
+    "chats unread",
+    "chats unread-meta",
+    "chats search",
+    "chats info",
+    "chats resolve",
+    "chats folder",
+    "chats activity",
+    "msg read",
+    "msg search",
+    "group info",
+    "group members",
+    "folders list",
+    "folders info",
+    "folders metadata"
+  ]
+}

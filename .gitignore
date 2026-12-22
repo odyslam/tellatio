@@ -15,7 +15,7 @@ out/
 .env.test.local
 .env.production.local
 
-# Local secret files mounted into the worker / iron-proxy (see docker-compose.yml)
+# Local secret files (e.g. *_FILE credential paths)
 secrets/
 
 # IDE
@@ -38,7 +38,7 @@ yarn-error.log*
 coverage/
 .nyc_output/
 
-# Sync state and local CRM exports
+# Local CLI data (DATA_DIR media uploads/downloads) and CRM exports
 backups/
 data/
 
@@ -48,3 +48,4 @@ data/
 .attio
 .claude.md
 .claude/
+
