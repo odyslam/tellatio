@@ -1,3 +1,4 @@
+import { mediaRequest } from "./history-attachment";
 import { Cli, z } from "incur";
 import { associations, attioDoctorCommand, discover, identities, syncAttioFolderCommand } from "../integrations/attio/registry";
 import { UNTRUSTED_ADVISORY } from "../shared/guard";
@@ -375,10 +376,12 @@ const msg = Cli.create("msg", { description: "Read and manage Telegram messages"
       date: z.string().optional().describe("Exact day shorthand for since and until"),
       offsetId: z.number().default(0).describe("Telegram offset message ID"),
       minId: z.number().default(0).describe("Minimum message ID"),
+      ephemeralMedia: z.string().optional().describe("Explicit in-memory media request JSON; coverage mode and separate host authorization required"),
       coverage: z.boolean().default(false).describe("Attest one raw history page (limit 1..100, no date/minimum-ID filters); short pages are not exhaustion"),
     }),
     run: (c) => {
       const chat = readArgument(c.args.chat, c.options.peer, "peer");
+      mediaRequest(c.options.ephemeralMedia, c.options.coverage);
       return runTelegram(() => cmdMsgRead([chat], commandFlags({
         limit: c.options.limit,
         since: c.options.since,
@@ -387,6 +390,7 @@ const msg = Cli.create("msg", { description: "Read and manage Telegram messages"
         "offset-id": c.options.offsetId,
         "min-id": c.options.minId,
         coverage: c.options.coverage,
+        "ephemeral-media": c.options.ephemeralMedia,
       })));
     },
   })

@@ -30,7 +30,7 @@ async function main() {
   const runtime = await import("../../src/cli/runtime");
   const { cmdMsgRead } = await import("../../src/cli/commands");
   const calls: string[] = [];
-  let folderFixture=false;
+  let folderFixture=false, mediaFixture=false;
   TelegramClient.prototype.connect = async () => true;
   TelegramClient.prototype.disconnect = async () => {};
   TelegramClient.prototype.getEntity = (async () => new Api.Channel({id:BigInt(42) as any,title:"Synthetic",photo:new Api.ChatPhotoEmpty(),date:1,megagroup:true})) as unknown as typeof TelegramClient.prototype.getEntity;
@@ -42,6 +42,7 @@ async function main() {
     assert(rpc instanceof Api.messages.GetHistory);
     assert.equal(rpc.offsetId, 0); assert.equal(rpc.limit, 2);
     const m = new Api.Message({id:9,date:172800,peerId:new Api.PeerChannel({channelId:BigInt(42) as any}),fromId:new Api.PeerUser({userId:BigInt(77) as any}),message:"Synthetic source text",media:new Api.MessageMediaWebPage({webpage:new Api.WebPageEmpty({id:BigInt(88) as any})})});
+    if(mediaFixture)m.media=new Api.MessageMediaDocument({document:new Api.Document({id:BigInt(88) as any,accessHash:BigInt(1) as any,fileReference:Buffer.from("private"),date:172800,mimeType:"text/plain",size:BigInt(4) as any,dcId:2,attributes:[]})});
     return new Api.messages.Messages({messages:[m],chats:[],users:[new Api.User({id:BigInt(77) as any,username:"blocked_fixture"})]});
   }) as typeof TelegramClient.prototype.invoke;
   for (const key of ["TELEGRAM_API_ID_FILE","TELEGRAM_API_HASH_FILE","TELEGRAM_SESSION_FILE"]) delete process.env[key];
@@ -64,6 +65,16 @@ async function main() {
   const served=JSON.parse(stdout);
   assert.equal(served.coverage.peer,"-10042");
   assert.deepEqual(served.messages[0].mediaEvidence,{format:1,kind:"link_empty",id:"88",url:""});
+  const mediaRequest=JSON.stringify({formats:["text/plain"],file_bytes:1024,budget_bytes:1024,since:172800,until:259200});
+  const mediaArgs=["msg","read","--limit","2","--offsetId","0","--coverage","--ephemeralMedia",mediaRequest,"--format","json","--peer=-10042"];
+  delete process.env.TELLATIO_EPHEMERAL_MEDIA_AUTHORIZE;stdout="";exitCode=0;let before=calls.length;
+  await cliForDaemon().serve(mediaArgs,{stdout:s=>{stdout+=s;},exit:c=>{exitCode=c;},env:process.env});
+  assert.notEqual(exitCode,0);assert.equal(calls.length,before);
+  process.env.TELLATIO_EPHEMERAL_MEDIA_AUTHORIZE="selected-day-media-in-memory-no-files";mediaFixture=true;
+  TelegramClient.prototype.downloadMedia=async(_media,params:any)=>{params.outputFile.write(Buffer.from("test"));params.outputFile.close();return undefined;};
+  stdout="";exitCode=0;
+  await cliForDaemon().serve(mediaArgs,{stdout:s=>{stdout+=s;},exit:c=>{exitCode=c;},env:process.env});
+  assert.equal(exitCode,0,stdout);assert.deepEqual(JSON.parse(stdout).messages[0].mediaEvidence,{format:1,kind:"attachment",id:"88",media_kind:"file",mime:"text/plain",bytes:4,data:"dGVzdA=="});mediaFixture=false;
   folderFixture=true;stdout="";exitCode=0;
   await cliForDaemon().serve(["chats","folder","--format","json","--folder=-Approved"],{stdout:s=>{stdout+=s;},exit:c=>{exitCode=c;},env:process.env});
   assert.equal(exitCode,0,stdout);assert.equal(JSON.parse(stdout)[0].id,"42");folderFixture=false;

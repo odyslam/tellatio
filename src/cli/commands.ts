@@ -1,5 +1,6 @@
 import { Api, utils } from "telegram";
 import { historyPage, historyRequest } from "./history-page";
+import { historyAttachments, mediaRequest } from "./history-attachment";
 import { historyMedia } from "./history-content";
 import { CustomFile } from "telegram/client/uploads";
 import { matchBannedIdentifier } from "../shared/bans";
@@ -1103,6 +1104,7 @@ async function cmdBansCheck(positional: string[]): Promise<void> {
 // ── msg ─────────────────────────────────────────────────────────
 
 async function cmdMsgRead(positional: string[], flags: Record<string, string>): Promise<void> {
+  const attachmentRequest = mediaRequest(flags["ephemeral-media"], flagEnabled(flags, "coverage"));
   const chatId = positional[0];
   if (!chatId) die("Usage: tellatio msg read <chat> [--limit N] [--since X] [--until X] [--date X]");
 
@@ -1138,6 +1140,10 @@ async function cmdMsgRead(positional: string[], flags: Record<string, string>): 
       m._finishInit(client, entities, request.peer);
       return !isMessageFromBannedUser(m as Api.Message, banList);
     }, m => ({ ...serializeMessage(m as Api.Message), out: m.out === true, mediaEvidence: historyMedia(m.media) }));
+    if (attachmentRequest) {
+      if (page.coverage.filtered_count || page.coverage.unavailable_count || response instanceof Api.messages.MessagesNotModified) throw new Error("Ephemeral media requires an unfiltered available history page");
+      await historyAttachments(client, response.messages as (Api.Message | Api.MessageService)[], page.messages as Record<string, unknown>[], attachmentRequest);
+    }
     out({ _advisory: UNTRUSTED_ADVISORY, untrusted: true, ...page });
     return;
   }
